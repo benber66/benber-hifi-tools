@@ -2,7 +2,7 @@
 
 Windows 桌面音频批量转换工具，提供中文界面、多个输入目录、任务预览、并行转换和输出校验。
 
-Windows desktop batch converter for FLAC, AAC-LC and DSD. Source available for review. All rights reserved. See [COPYRIGHT.md](COPYRIGHT.md) before use.
+Windows desktop batch converter for FLAC, AAC-LC and DSD. Free to build and run. Contributions are welcome via Issues and Pull Requests. See [usage terms](COPYRIGHT.md).
 
 ## 选哪个档位
 
@@ -23,7 +23,7 @@ Windows desktop batch converter for FLAC, AAC-LC and DSD. Source available for r
 4. 点击“开始优化”。DSD 默认 8 个并行任务，其他档位默认 16 个。磁盘繁忙时可调低。取消后已完成的文件保留。
 5. 检查失败清单和警告。保留输出目录的 `.flac-optimizer-index.json`，下次可识别已完成且匹配的文件。遇到冲突先核对已有文件，避免误删。
 
-## 维护者和获授权协作者构建
+## 免费构建和使用
 
 在 Windows 11 x64 安装带 Tk 的 Python 3.10 x64、Python Launcher，并确认系统提供 .NET Framework 64 位 C# 编译器。用 PowerShell 进入项目根目录。
 
@@ -36,6 +36,10 @@ Windows desktop batch converter for FLAC, AAC-LC and DSD. Source available for r
 
 运行 `dist/Benber HiFi Tools/Benber HiFi Tools.exe`，须保留整个应用目录。dist 是临时构建目录，下一次构建会重建它。长期使用请先把整个应用目录复制到可写的独立位置，设置和报告保存在运行目录。源码调试可在完成构建后运行 `run.cmd`。
 
-## 协作和权利
+## 欢迎一起改进
 
-欢迎用 Issues 讨论问题和建议。代码贡献需要先取得单独授权，详见 [协作说明](CONTRIBUTING.md)。本仓库仅公开源码、测试和构建说明，未授予通用开源许可。参阅 [权利声明](COPYRIGHT.md) 和 [版本记录](CHANGELOG.md)。
+我希望这款自己每天都能用到的工具，也能帮你把喜欢的音乐带到不同设备上。大家都可以免费构建和使用。遇到麻烦，欢迎[开 Issue](https://github.com/benber66/benber-hifi-tools/issues)。有了实现，也欢迎直接[提 Pull Request](https://github.com/benber66/benber-hifi-tools/pulls)。
+
+外部改动由我（@benber66）审核并决定是否合并，请勿直接向主干推送。为本项目贡献可以修改和测试代码。将代码用于其他项目、另行发布或分发，需要事先取得书面许可。
+
+[使用与协作许可](COPYRIGHT.md) · [贡献指南](CONTRIBUTING.md) · [版本记录](CHANGELOG.md)
