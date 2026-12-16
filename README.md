@@ -31,7 +31,7 @@ Windows desktop batch converter for FLAC, AAC-LC and DSD. Free to download, buil
 | 保留原有位深，限制采样率 | FLAC，96 / 48 / 44.1 kHz | FLAC 不超过上限时直接复制，高于上限时用 SoXR 重采样。DSD 转为 24 bit PCM |
 | 播放设备要求最高 16 bit | FLAC，最高 44.1 kHz / 16 bit | 按需降低采样率和位深，降低位深时使用 TPDF 抖动 |
 | 电视盒子或移动设备 | M4A，AAC-LC 128 / 256 / 320 kbps（当前源码；1.1.0 包仅 128 / 256） | 44.1 kHz 双声道，属于有损压缩 |
-| 支持 DSF 的播放器 | DSF，DSD64 / DSD128 | 同档 DSF 直接复制，同档未压缩 DFF 重封装，其他情况转换 |
+| 支持 DSF 的播放器 | DSF，DSD64 / DSD128 | 同档 DSF 直接复制，同档未压缩 DFF 重封装，降档转换；低档源遇更高档输出标记为冲突，不做升档 |
 
 支持 FLAC 和双声道未压缩 DSD 音源（DSF / DFF，DSD64、128、256）。Ogg Vorbis / Opus 可用于 AAC 和 DSD 输出。DSD128 双声道每分钟约 85 MB，转换不会恢复源文件已丢失的信息。建议先试转一首，在目标设备上确认兼容性和音量。
 

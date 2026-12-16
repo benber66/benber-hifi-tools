@@ -762,7 +762,14 @@ def scan(source: Path | tuple | list, output: Path, tools: Toolchain, cancel, em
             target = _safe_target(output, destination)
             action = '转换' if is_aac or (is_flac and needs_conversion(job.info, target_rate, cd_16bit)) else '复制'
             if job.info and dsd_multiplier:
-                action = '复制' if job.kind == 'dsf' and job.info.rate == 44100 * dsd_multiplier else '转换'
+                target_dsd_rate = 44100 * dsd_multiplier
+                if job.kind in dsd.KINDS and job.info.rate < target_dsd_rate:
+                    # 升档重调制不增加信息量；按"低于目标档位不伪升档"的原则标记冲突。
+                    job.action = '冲突'
+                    job.detail = (f'源为 DSD{job.info.rate // 44100}（{job.info.rate} Hz），'
+                                  f'低于目标 DSD{dsd_multiplier}；不做升档，请改用更低档位或直接复制源文件。')
+                    return
+                action = '复制' if job.kind == 'dsf' and job.info.rate == target_dsd_rate else '转换'
             elif job.kind in dsd.KINDS:
                 action = '转换'
             if target.exists():

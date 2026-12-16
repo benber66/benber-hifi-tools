@@ -86,6 +86,12 @@ def run(report: Path):
                         self.assertEqual(flac.info.bits_per_sample,16 if kind=='cd' else 24)
                         self.assertEqual(flac['title'],['左右测试'])
                 shutil.copyfile(dsf, self.source/'左右.dsf')
+                cross_src = self.root / f'cross-src{m}'
+                cross_src.mkdir(exist_ok=True)
+                shutil.copyfile(dsf, cross_src / '左右.dsf')
+                other = 128 if m == 64 else 64
+                cross = scan(cross_src, self.root / f'cross{m}', tools, self.cancel, dsd_multiplier=other)
+                self.assertEqual(cross.jobs[0].action, '冲突' if m == 64 else '转换')
                 self.assertEqual(scan(self.source,self.output,tools,self.cancel).summary(),{'冲突':2})
                 (self.source/'左右.dsf').unlink()
             (self.source/'坏.dsf').write_bytes(dsf.read_bytes()[:-100])
