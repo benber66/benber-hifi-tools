@@ -1,8 +1,21 @@
 # Benber HiFi Tools
 
-Windows 桌面音频批量转换工具，提供中文界面、多个输入目录、任务预览、并行转换和输出校验。
+Windows 桌面音频批量转换工具，提供中文界面、多个输入文件或文件夹、任务预览、并行转换和输出校验。
 
-Windows desktop batch converter for FLAC, AAC-LC and DSD. Free to build and run. Contributions are welcome via Issues and Pull Requests. See [usage terms](COPYRIGHT.md).
+Windows desktop batch converter for FLAC, AAC-LC and DSD. Free to download, build and run. Contributions are welcome via Issues and Pull Requests. See [usage terms](COPYRIGHT.md).
+
+## 直接下载（推荐）
+
+不想装环境？到 [Releases](https://github.com/benber66/benber-hifi-tools/releases/latest) 下载最新的
+`Benber-HiFi-Tools-<版本>-win-x64.zip`，解压后双击 `Benber HiFi Tools.exe` 即可使用。
+无需安装 Python、FFmpeg 或执行编译。
+
+- 适用于 Windows 11 x64（需系统自带的 .NET Framework 4.x）。
+- 请解压**整个文件夹**后运行，不要单独拷出 exe；设置与报告保存在运行目录。
+- 压缩包内附 `使用说明.txt`、`第三方组件声明.md` 与 FFmpeg 的 GPLv3 许可证全文。
+- 若浏览器提示下载的是 zip，正常解压即可；如杀毒软件误报，可核对压缩包内的文件与本项目源码。
+
+想自己构建或从源码改进？见下方[免费构建和使用](#免费构建和使用)。
 
 ## 选哪个档位
 
@@ -17,13 +30,15 @@ Windows desktop batch converter for FLAC, AAC-LC and DSD. Free to build and run.
 
 ## 操作
 
-1. 选择音频源目录。按 Ctrl 或 Shift 选多个文件夹，可切换位置继续添加。
+1. 选择音频源：点“选择…”单选一个文件或文件夹，或点“多选…”混合勾选多个文件和文件夹（Ctrl / Shift 多选），可切换位置继续添加。
 2. 选择独立的输出目录。单个源保留子目录层级，多个源合并到一个目录，重名曲目会加上编号。不同档位建议分开存放。
 3. 选择档位，点击“扫描 / 预览”，核对复制、转换、跳过及冲突的数量。更改档位后需要重新预览。
 4. 点击“开始优化”。DSD 默认 8 个并行任务，其他档位默认 16 个。磁盘繁忙时可调低。取消后已完成的文件保留。
 5. 检查失败清单和警告。保留输出目录的 `.flac-optimizer-index.json`，下次可识别已完成且匹配的文件。遇到冲突先核对已有文件，避免误删。
 
-## 免费构建和使用
+## 免费构建和使用（可选）
+
+直接下载已经编译好，只有想自行构建或修改源码时才需要本节。
 
 在 Windows 11 x64 安装带 Tk 的 Python 3.10 x64、Python Launcher，并确认系统提供 .NET Framework 64 位 C# 编译器。用 PowerShell 进入项目根目录。
 
