@@ -1096,6 +1096,38 @@ def run(report: Path):
             Optimizer(tools).run(again)
             self.assertEqual((self.output/'歌曲.flac').read_bytes(),b'unchanged')
 
+        def test_single_file_source_with_sidecars(self):
+            song=synthesize(self.source/'独曲.flac',seconds=.2,rate=44100,bits=16)
+            (self.source/'独曲.lrc').write_text('词')
+            (self.source/'cover.jpg').write_bytes('图'.encode())
+            synthesize(self.source/'另一首.flac',seconds=.2,rate=44100,bits=16)
+            plan=scan(song,self.output,tools,self.cancel)
+            self.assertFalse(plan.merged)
+            self.assertEqual({j.relative for j in plan.jobs},{'独曲.flac','独曲.lrc','cover.jpg'})
+            result=Optimizer(tools).run(plan)
+            self.assertEqual(result['counts'],{'已复制':3},result['failed_files'])
+            self.assertEqual((self.output/'独曲.lrc').read_text(),'词')
+            self.assertEqual((self.output/'cover.jpg').read_bytes(),'图'.encode())
+            self.assertEqual(scan(song,self.output,tools,self.cancel).summary(),{'跳过':3})
+
+        def test_mixed_file_and_folder_sources(self):
+            first=synthesize(self.source/'甲.flac',seconds=.2,rate=44100,bits=16)
+            other=self.root/'另一目录';other.mkdir()
+            synthesize(other/'乙.flac',seconds=.2,rate=44100,bits=16)
+            plan=scan([first,other],self.output,tools,self.cancel)
+            self.assertTrue(plan.merged)
+            self.assertEqual(len(plan.jobs),2)
+            result=Optimizer(tools).run(plan)
+            self.assertEqual(result['counts'],{'已复制':2},result['failed_files'])
+            self.assertEqual({p.name for p in self.output.glob('*.flac')},{'甲.flac','乙.flac'})
+
+        def test_file_source_dedup_with_parent_folder(self):
+            song=synthesize(self.source/'曲.flac',seconds=.2,rate=44100,bits=16)
+            synthesize(self.source/'曲2.flac',seconds=.2,rate=44100,bits=16)
+            plan=scan([song,self.source],self.output,tools,self.cancel)
+            self.assertEqual(len(plan.jobs),2)
+            self.assertEqual(Optimizer(tools).run(plan)['counts'],{'已复制':2})
+
         def test_multi_profiles_and_path_safety(self):
             other=self.root/'另一个'
             other.mkdir()
@@ -1157,7 +1189,8 @@ def run(report: Path):
                     self.assertEqual(page.summary['counts'],{'已复制':2})
                     self.assertEqual(len(app.settings['optimizer_sources']),2)
                     self.assertEqual(len(page.rows),2)
-                    with patch('optimizer_gui.filedialog.askdirectory',return_value=str(other)):
+                    with patch('optimizer_gui.SourcePicker') as picker_cls, patch.object(page,'wait_window'):
+                        picker_cls.return_value.result=[other]
                         page._choose(page.source)
                     self.assertEqual(page._paths(),[other])
             finally:

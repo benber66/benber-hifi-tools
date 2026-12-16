@@ -100,8 +100,8 @@ def validate_roots(source: Path, output: Path):
     a, b = canonical(source), canonical(output)
     if a == b or a in b.parents or b in a.parents:
         raise ValueError('源目录与输出目录不得相同或互相包含（含符号链接与目录联接）。')
-    if not a.is_dir():
-        raise ValueError('源目录不存在。')
+    if not (a.is_dir() or a.is_file()):
+        raise ValueError('源路径不存在。')
     if b.exists() and not b.is_dir():
         raise ValueError('输出路径不是目录。')
     return a, b
@@ -120,6 +120,28 @@ def validate_sources(source, output):
         if root not in roots:
             roots.append(root)
     return tuple(roots), target
+
+
+def _lift_file_roots(roots):
+    """把已校验源中的文件抬升为父目录,返回 (扫描目录元组, {目录: 允许文件集合})。
+
+    目录若在 file_map 中则只处理其中列出的文件;否则按整目录处理。同一目录若
+    既被显式选为目录源、又含文件源,目录源优先(处理整目录),实现混选去重。
+    normalize 后的 roots 用于遍历,原始 roots 仍保留给 plan.sources 与校验。
+    """
+    expanded, file_map, dir_roots = [], {}, set()
+    for root in roots:
+        if root.is_file():
+            parent = root.parent
+            expanded.append(parent)
+            key = canonical(parent)
+            file_map.setdefault(key, set()).add(Path(os.path.normcase(str(root.absolute()))))
+        else:
+            expanded.append(root)
+            dir_roots.add(canonical(root))
+    for key in dir_roots:
+        file_map.pop(key, None)
+    return tuple(dict.fromkeys(expanded)), file_map
 
 
 def validate_workers(workers):
@@ -589,8 +611,9 @@ def scan(source: Path | tuple | list, output: Path, tools: Toolchain, cancel, em
     target_bit_depth(16, target_rate, cd_16bit)
     cd_16bit = target_rate == 44100 and cd_16bit
     roots, output = validate_sources(source, output)
-    source = roots[0]
-    merged = len(roots) > 1
+    walk_roots, file_map = _lift_file_roots(roots)
+    source = walk_roots[0]
+    merged = len(walk_roots) > 1
     _safe_target(output, INDEX)
     index = load_settings(output / INDEX)
     jobs = []
@@ -614,6 +637,14 @@ def scan(source: Path | tuple | list, output: Path, tools: Toolchain, cancel, em
         emit('planned', job)
 
     def candidates(root):
+        allowed = file_map.get(canonical(root))
+        def permitted(path):
+            norm = Path(os.path.normcase(str(path.absolute())))
+            if selected is not None and norm not in selected:
+                return False
+            if allowed is not None and norm not in allowed:
+                return False
+            return True
         for directory, dirs, names in os.walk(root, followlinks=False, onerror=unreadable_directory):
             check_cancel(cancel)
             # Junctions and symlinks are not recursively followed, even on Windows.
@@ -628,14 +659,14 @@ def scan(source: Path | tuple | list, output: Path, tools: Toolchain, cancel, em
                     unreadable_directory(exc)
             dirs[:] = safe_dirs
             flacs = {Path(n).stem.casefold() for n in names if Path(n).suffix.lower() in extensions and
-                     (selected is None or Path(os.path.normcase(str((Path(directory) / n).absolute()))) in selected)}
+                     permitted(Path(directory) / n)}
             audio_names = Counter(Path(n).stem.casefold() for n in names if Path(n).suffix.lower() in extensions
-                                  and (selected is None or Path(os.path.normcase(str((Path(directory) / n).absolute()))) in selected))
+                                  and permitted(Path(directory) / n))
             for name in sorted(names, key=str.casefold):
                 check_cancel(cancel)
                 path = Path(directory) / name
                 is_audio = path.suffix.lower() in extensions
-                if is_audio and selected is not None and Path(os.path.normcase(str(path.absolute()))) not in selected:
+                if is_audio and not permitted(path):
                     continue
                 is_sidecar = (path.suffix.lower() == '.lrc' and path.stem.casefold() in flacs) or (
                     bool(flacs) and path.stem.casefold() in ('cover', 'folder', 'front', 'back', 'album', 'albumart') and
@@ -654,7 +685,7 @@ def scan(source: Path | tuple | list, output: Path, tools: Toolchain, cancel, em
             yield from candidates(source)
             return
         # Allocate before submitting workers, so thread scheduling cannot change names.
-        trees = [p for p in roots if not any(parent in roots for parent in p.parents)]
+        trees = [p for p in walk_roots if not any(parent in walk_roots for parent in p.parents)]
         items = [pair for root in trees for pair in candidates(root)]
         items.sort(key=lambda pair: str(pair[0]).casefold())
         reserved = {p.stem.casefold() for p, _ in items}
@@ -1112,7 +1143,9 @@ class Optimizer:
         try:
             check_cancel(self.cancel)
             validate_roots(source, root)
-            if source not in (Path(p) for p in (plan.sources or (plan.source,))) or source not in src.parents:
+            declared = [Path(p) for p in (plan.sources or (plan.source,))]
+            valid_root = source in declared or any(source == p.parent for p in declared)
+            if not valid_root or source not in src.parents:
                 raise ValueError('输入路径已超出预览目录。')
             if canonical(src) != Path(os.path.normcase(str(src.absolute()))):
                 raise ValueError('源路径新增了链接，请重新扫描。')

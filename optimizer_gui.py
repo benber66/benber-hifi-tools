@@ -23,13 +23,15 @@ TARGET_LABELS = {'96 kHz · 保留位深': (96000, False), '48 kHz · 保留位�
                  '44.1 kHz · 保留位深': (44100, False), '44.1 kHz · 最高16bit': (44100, True)}
 DSD_LABELS = {f'DSD{m} · {m * .0441:g} MHz · DSF': m for m in (64, 128)}
 TV_AAC_LABELS = {f'电视盒子 AAC-LC · {kbps} kbps': kbps for kbps in (128, 256)}
+AUDIO_SUFFIXES = {'.flac', '.dsf', '.dff', '.ogg'}
 
 
 class SourcePicker(tk.Toplevel):
-    """Select sibling folders in bulk and combine entries from different locations."""
-    def __init__(self, parent, paths):
+    """Select files and/or folders as audio sources, singly or in bulk."""
+    def __init__(self, parent, paths, single=False):
         super().__init__(parent)
-        self.title('选择多个音频源目录')
+        self.single = single
+        self.title('选择音频源' if single else '选择多个音频源')
         self.transient(parent.winfo_toplevel())
         self.geometry('850x530')
         self.minsize(680, 450)
@@ -47,24 +49,29 @@ class SourcePicker(tk.Toplevel):
         field = ttk.Entry(bar, textvariable=self.location)
         field.pack(side='left', fill='x', expand=True, padx=8)
         field.bind('<Return>', lambda _: self.show(Path(self.location.get().strip())))
-        ttk.Label(self, text='按 Ctrl 或 Shift 多选文件夹，双击进入子目录。可切换位置继续添加。').grid(
-            row=1, column=0, sticky='w', padx=14)
-        self.available = self.box(2)
+        hint = ('单击文件或文件夹选中，双击文件夹进入；可切换位置。' if single else
+                '按 Ctrl 或 Shift 多选文件或文件夹，双击文件夹进入；可切换位置继续添加。')
+        ttk.Label(self, text=hint).grid(row=1, column=0, sticky='w', padx=14)
+        self.available = self.box(2, single=single)
         self.available.bind('<Double-1>', self.enter)
         actions = ttk.Frame(self)
         actions.grid(row=3, column=0, sticky='ew', padx=14, pady=5)
-        ttk.Button(actions, text='添加选中目录 ↓', command=self.add_selected).pack(side='left')
-        ttk.Button(actions, text='添加当前位置', command=lambda: self.add([self.folder])).pack(side='left', padx=8)
-        ttk.Button(actions, text='清空列表', command=self.clear).pack(side='right')
-        ttk.Button(actions, text='移除选中', command=self.remove).pack(side='right', padx=8)
+        if not single:
+            ttk.Button(actions, text='添加选中 ↓', command=self.add_selected).pack(side='left')
+            ttk.Button(actions, text='添加当前位置', command=lambda: self.add([self.folder])).pack(side='left', padx=8)
+            ttk.Button(actions, text='清空列表', command=self.clear).pack(side='right')
+            ttk.Button(actions, text='移除选中', command=self.remove).pack(side='right', padx=8)
         ttk.Label(self, textvariable=self.count).grid(row=4, column=0, sticky='w', padx=14)
-        self.chosen = self.box(5)
+        self.chosen = self.box(5, single=single)
         self.chosen.bind('<Delete>', lambda _: self.remove())
+        if single:
+            self.chosen.configure(state='disabled')
         footer = ttk.Frame(self)
         footer.grid(row=6, column=0, sticky='ew', padx=14, pady=12)
         ttk.Button(footer, text='确定', command=self.accept).pack(side='right')
         ttk.Button(footer, text='取消', command=self.destroy).pack(side='right', padx=8)
-        ttk.Label(footer, text='多个源目录合并到同一层，歌曲重名时自动编号。').pack(side='left')
+        note = '选择单个文件或文件夹作为音频源。' if single else '多个源合并到同一层，歌曲重名时自动编号。'
+        ttk.Label(footer, text=note).pack(side='left')
         self.bind('<Escape>', lambda _: self.destroy())
         self.add(paths)
         self.folder = Path.home()
@@ -72,10 +79,11 @@ class SourcePicker(tk.Toplevel):
         self.show(initial if initial.is_dir() else self.folder)
         self.grab_set()
 
-    def box(self, row):
+    def box(self, row, single=False):
         frame = ttk.Frame(self)
         frame.grid(row=row, column=0, sticky='nsew', padx=14, pady=5)
-        box = tk.Listbox(frame, selectmode='extended', exportselection=False, height=7)
+        mode = 'browse' if single else 'extended'
+        box = tk.Listbox(frame, selectmode=mode, exportselection=False, height=7)
         scroll = ttk.Scrollbar(frame, command=box.yview)
         scroll.pack(side='right', fill='y')
         box.configure(yscrollcommand=scroll.set)
@@ -86,7 +94,9 @@ class SourcePicker(tk.Toplevel):
     def show(self, folder):
         try:
             folder = folder.absolute()
-            children = sorted((p for p in folder.iterdir() if p.is_dir()), key=lambda p:p.name.casefold())
+            children = sorted((p for p in folder.iterdir()
+                               if p.is_dir() or (p.is_file() and p.suffix.lower() in AUDIO_SUFFIXES)),
+                              key=lambda p: (not p.is_dir(), p.name.casefold()))
         except OSError as exc:
             self.location.set(str(self.folder))
             messagebox.showerror('无法打开目录', str(exc), parent=self)
@@ -98,8 +108,17 @@ class SourcePicker(tk.Toplevel):
             self.available.insert('end', p.name)
 
     def enter(self, event):
-        if self.available.curselection():
-            self.show(self.folder / self.available.get(self.available.nearest(event.y)))
+        if not self.available.curselection():
+            return
+        name = self.available.get(self.available.nearest(event.y))
+        target = self.folder / name
+        if target.is_dir():
+            self.show(target)
+        elif self.single:
+            self.add([target])
+            self.accept()
+        else:
+            self.add([target])
 
     def browse(self):
         path = filedialog.askdirectory(parent=self, initialdir=str(self.folder))
@@ -115,22 +134,31 @@ class SourcePicker(tk.Toplevel):
             if Path(path) not in self.paths:
                 self.paths.append(Path(path))
                 self.chosen.insert('end', str(path))
-        self.count.set(f'已添加 {len(self.paths)} 个源目录')
+        self.count.set(f'已添加 {len(self.paths)} 个音频源')
 
     def remove(self):
         for i in reversed(self.chosen.curselection()):
             self.chosen.delete(i)
             del self.paths[i]
-        self.count.set(f'已添加 {len(self.paths)} 个源目录')
+        self.count.set(f'已添加 {len(self.paths)} 个音频源')
 
     def clear(self):
         self.chosen.selection_set(0, 'end')
         self.remove()
 
     def accept(self):
+        if self.single:
+            if self.available.curselection():
+                self.paths = [self.folder / self.available.get(self.available.curselection()[0])]
+            if not self.paths:
+                messagebox.showinfo('音频源', '请选择一个文件或文件夹。', parent=self)
+                return
+            self.result = self.paths
+            self.destroy()
+            return
         self.add_selected()
         if not self.paths:
-            messagebox.showinfo('源目录', '请至少选择一个源目录。', parent=self)
+            messagebox.showinfo('音频源', '请至少选择一个文件或文件夹。', parent=self)
             return
         self.result = self.paths
         self.destroy()
@@ -168,7 +196,7 @@ class OptimizerPage(ttk.Frame):
         self.anticlip = tk.BooleanVar(value=s.get('optimizer_anticlip', True))
         self.notice_db = tk.DoubleVar(value=s.get('optimizer_notice_db', .5))
         self.red_db = tk.DoubleVar(value=s.get('optimizer_red_db', 1.))
-        self.status = tk.StringVar(value='选择音频源目录和独立输出目录，先扫描预览。DSD 输出单独记忆并行数，默认 8。')
+        self.status = tk.StringVar(value='选择音频源（文件或文件夹）和独立输出目录，先扫描预览。DSD 输出单独记忆并行数，默认 8。')
         self.stats = tk.StringVar(value='尚未扫描')
         self.progress_text = tk.StringVar(value='已完成 0 / 0 · 已用时 00:00:00')
         self.batch_clock = BatchClock()
@@ -193,7 +221,7 @@ class OptimizerPage(ttk.Frame):
         ttk.Label(self, text='Benber HiFi Tools', style='Title.TLabel').grid(row=0, column=0, columnspan=4, sticky='w')
         ttk.Label(self, textvariable=self.policy_text,
                   style='Muted.TLabel').grid(row=1, column=0, columnspan=4, sticky='w', pady=(4, 12))
-        for row, label, var in [(2, '音频源目录', self.source), (3, '输出目录', self.output), (4, 'FFmpeg bin目录', self.tool_dir)]:
+        for row, label, var in [(2, '音频源', self.source), (3, '输出目录', self.output), (4, 'FFmpeg bin目录', self.tool_dir)]:
             ttk.Label(self, text=label).grid(row=row, column=0, sticky='w', padx=(0, 12), pady=3)
             entry = ttk.Entry(self, textvariable=var)
             entry.grid(row=row, column=1, sticky='ew', ipady=4)
@@ -336,11 +364,16 @@ class OptimizerPage(ttk.Frame):
         self.wait_window(dialog)
         if dialog.result:
             self.source.set(' | '.join(map(str, dialog.result)))
-            self.status.set(f'已选择 {len(dialog.result)} 个源目录。多目录时合并输出，重名自动编号。请重新扫描。')
+            self.status.set(f'已选择 {len(dialog.result)} 个音频源（文件或文件夹）。多源时合并输出，重名自动编号。请重新扫描。')
 
     def _choose(self, var):
-        initial = str(self._paths()[0]) if var is self.source and self._paths() else var.get()
-        value = filedialog.askdirectory(parent=self, initialdir=initial or str(self.app.app_dir))
+        if var is self.source:
+            dialog = SourcePicker(self, self._paths(), single=True)
+            self.wait_window(dialog)
+            if dialog.result:
+                var.set(str(dialog.result[0]))
+            return
+        value = filedialog.askdirectory(parent=self, initialdir=var.get() or str(self.app.app_dir))
         if value:
             var.set(value)
 
@@ -366,7 +399,7 @@ class OptimizerPage(ttk.Frame):
 
     def _validate(self):
         if not self.source.get().strip() or not self.output.get().strip():
-            raise ValueError('请选择源目录和独立的输出目录。')
+            raise ValueError('请选择音频源（文件或文件夹）和独立的输出目录。')
         source, output = validate_sources(self._paths(), Path(self.output.get().strip()))
         return source, output
 
@@ -603,7 +636,7 @@ class OptimizerPage(ttk.Frame):
                     dsds = sum(j.kind in ('dsf','dff') for j in self.plan.jobs)
                     self.stats.set(f'DSD {dsds} · FLAC {flacs} · Ogg {oggs} · 待复制 {summary.get("复制", 0)} · 待转换 {summary.get("转换", 0)} · 跳过 {summary.get("跳过", 0)} · 冲突 {summary.get("冲突", 0)} · 失败 {summary.get("失败", 0)}')
                     categories = '；'.join(f'{k}：{v["count"]}首 / {v["bytes"]/1e9:.2f} GB' for k, v in self.plan.categories.items())
-                    self.status.set(f'{self.plan.profile()} · {len(self.plan.sources)} 个源目录 · 计划输出到：{self.plan.output}\n{categories}\n{self.tools.version}。确认上表动作后点击“开始转换”；已有文件不会覆盖。')
+                    self.status.set(f'{self.plan.profile()} · {len(self.plan.sources)} 个音频源 · 计划输出到：{self.plan.output}\n{categories}\n{self.tools.version}。确认上表动作后点击“开始转换”；已有文件不会覆盖。')
                     self.active.set('')
                     self._set_busy(False)
                 elif kind == 'started':
