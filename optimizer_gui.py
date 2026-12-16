@@ -22,7 +22,7 @@ from ui_support import LatestEvents, POLL_BUDGET, log_ui_error, BatchClock
 TARGET_LABELS = {'96 kHz · 保留位深': (96000, False), '48 kHz · 保留位深': (48000, False),
                  '44.1 kHz · 保留位深': (44100, False), '44.1 kHz · 最高16bit': (44100, True)}
 DSD_LABELS = {f'DSD{m} · {m * .0441:g} MHz · DSF': m for m in (64, 128)}
-TV_AAC_LABELS = {f'电视盒子 AAC-LC · {kbps} kbps': kbps for kbps in (128, 256)}
+TV_AAC_LABELS = {f'电视盒子 AAC-LC · {kbps} kbps': kbps for kbps in (128, 256, 320)}
 AUDIO_SUFFIXES = {'.flac', '.dsf', '.dff', '.ogg'}
 
 
@@ -185,9 +185,9 @@ class OptimizerPage(ttk.Frame):
         self.target = tk.StringVar(value=next((label for label,profile in TARGET_LABELS.items()
                                              if profile == (saved_rate, saved_cd)), next(iter(TARGET_LABELS))))
         saved_aac = s.get('optimizer_aac_kbps')
-        if saved_aac in (128, 192, 256):
+        if saved_aac in (128, 192, 256, 320):
             # Legacy 192 kbps and surround settings still migrate to stereo 128.
-            kbps = 256 if saved_aac == 256 and s.get('optimizer_aac_surround') is False else 128
+            kbps = saved_aac if saved_aac in (256, 320) and s.get('optimizer_aac_surround') is False else 128
             self.target.set(f'电视盒子 AAC-LC · {kbps} kbps')
         for label, m in DSD_LABELS.items():
             if s.get('optimizer_dsd_multiplier') == m:

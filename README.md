@@ -4,6 +4,8 @@ Windows 桌面音频批量转换工具，提供中文界面、多个输入文件
 
 Windows desktop batch converter for FLAC, AAC-LC and DSD. Free to download, build and run. Contributions are welcome via Issues and Pull Requests. See [usage terms](COPYRIGHT.md).
 
+> **版本说明**：本页功能描述对应**当前源码**（见 `VERSION`，当前为 **1.2.0**）。下方“直接下载”的预编译包是固定的 **1.1.0** 快照，功能以该版本为准，不包含后续源码新增的内容。
+
 ## 直接下载（推荐）
 
 为方便直接体验，这里专门提供 **1.1.0 版** 的免安装预编译包：到
@@ -17,15 +19,18 @@ Windows desktop batch converter for FLAC, AAC-LC and DSD. Free to download, buil
 - 若浏览器提示下载的是 zip，正常解压即可；如杀毒软件误报，可核对压缩包内的文件与本项目源码。
 
 这个预编译包只对应 1.1.0 这一个版本，是为方便体验一次性提供的，不保证随源码更新。
+包内 AAC-LC 档位只有 **128 / 256 kbps**；当前源码新增的 **320 kbps** 等后续功能**不在**这个下载包里。
 需要更新的版本，或想自己构建与改进，请按下方[免费构建和使用](#免费构建和使用)从源码编译。
 
 ## 选哪个档位
+
+下表描述**当前源码**的档位（见 `VERSION`）。1.1.0 预编译包只包含该版本已有的档位，尤其是 AAC 只有 128 / 256 kbps。
 
 | 使用场景 | 输出 | 处理方式 |
 | --- | --- | --- |
 | 保留原有位深，限制采样率 | FLAC，96 / 48 / 44.1 kHz | FLAC 不超过上限时直接复制，高于上限时用 SoXR 重采样。DSD 转为 24 bit PCM |
 | 播放设备要求最高 16 bit | FLAC，最高 44.1 kHz / 16 bit | 按需降低采样率和位深，降低位深时使用 TPDF 抖动 |
-| 电视盒子或移动设备 | M4A，AAC-LC 128 / 256 kbps | 44.1 kHz 双声道，属于有损压缩 |
+| 电视盒子或移动设备 | M4A，AAC-LC 128 / 256 / 320 kbps（当前源码；1.1.0 包仅 128 / 256） | 44.1 kHz 双声道，属于有损压缩 |
 | 支持 DSF 的播放器 | DSF，DSD64 / DSD128 | 同档 DSF 直接复制，同档未压缩 DFF 重封装，其他情况转换 |
 
 支持 FLAC 和双声道未压缩 DSD 音源（DSF / DFF，DSD64、128、256）。Ogg Vorbis / Opus 可用于 AAC 和 DSD 输出。DSD128 双声道每分钟约 85 MB，转换不会恢复源文件已丢失的信息。建议先试转一首，在目标设备上确认兼容性和音量。

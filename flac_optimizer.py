@@ -34,7 +34,7 @@ import dsd_audio as dsd
 from preferences import load_settings, save_settings
 
 POLICY = 'soxr33-f64-four-profiles-v5'
-AAC_RATES = (128, 192, 256)
+AAC_RATES = (128, 192, 256, 320)
 AAC_SURROUND_RATES = (128, 256)
 TARGET_RATES = (44100, 48000, 96000)
 DEFAULT_TARGET_RATE = 44100
@@ -604,7 +604,7 @@ def scan(source: Path | tuple | list, output: Path, tools: Toolchain, cancel, em
         raise ValueError('请选择单一输出档位，DSD 仅支持 64 或 128。')
     validate_workers(workers)
     if not aac_surround and aac_kbps not in (0, *AAC_RATES):
-        raise ValueError('AAC 双声道档的码率必须为 128、192 或 256 kbps。')
+        raise ValueError('AAC 双声道档的码率必须为 128、192、256 或 320 kbps。')
     if aac_surround and aac_kbps not in AAC_SURROUND_RATES:
         raise ValueError('AAC 5.0 档的码率必须为 128 或 256 kbps。')
     target_sample_rate(1, target_rate)  # Validate even for an empty source.

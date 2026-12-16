@@ -201,7 +201,7 @@ def run(report: Path):
             _run([tools.ffmpeg, '-v', 'error', '-i', mono, '-c:a', 'libvorbis', ogg], self.cancel)
             hashes = {p: sha256(p, self.cancel) for p in (flac, ogg)}
             bitrates = {}
-            for kbps in (128, 192, 256):
+            for kbps in (128, 192, 256, 320):
                 target = self.output.with_name(f'aac-{kbps}')
                 plan = scan(self.source, target, tools, self.cancel, aac_kbps=kbps)
                 self.assertEqual(plan.summary(), {'转换': 2})
@@ -222,6 +222,7 @@ def run(report: Path):
                 self.assertEqual(scan(self.source, target, tools, self.cancel, aac_kbps=other).summary(), {'冲突': 2})
             self.assertGreater(bitrates[192], bitrates[128])
             self.assertGreater(bitrates[256], bitrates[192])
+            self.assertGreater(bitrates[320], bitrates[256])
             self.assertEqual({p: sha256(p, self.cancel) for p in hashes}, hashes)
             synthesize(self.source / 'mono.flac', rate=44100, seconds=.1)
             self.assertEqual(scan(self.source, self.output, tools, self.cancel, aac_kbps=128).summary(),
@@ -930,8 +931,8 @@ def run(report: Path):
                     page=app.optimizer
                     self.assertEqual(page._cd_16bit(),expected)
                     self.assertEqual(tuple(page.target_selector['values'])[-2:],
-                                     ('电视盒子 AAC-LC · 128 kbps', '电视盒子 AAC-LC · 256 kbps'))
-                    self.assertEqual(len(page.target_selector['values']), 8)
+                                     ('电视盒子 AAC-LC · 256 kbps', '电视盒子 AAC-LC · 320 kbps'))
+                    self.assertEqual(len(page.target_selector['values']), 9)
                     for label, expected_m in zip(page.target_selector['values'][4:6], (64, 128)):
                         page.target.set(label)
                         self.assertEqual(page._dsd_multiplier(), expected_m)
@@ -964,9 +965,17 @@ def run(report: Path):
                         page.persist()
                     self.assertEqual(app.settings['optimizer_aac_kbps'], 256)
                     self.assertFalse(app.settings['optimizer_aac_surround'])
+                    page.plan = object()
+                    page.target.set('电视盒子 AAC-LC · 320 kbps')
+                    self.assertIsNone(page.plan)
+                    with patch.object(app, '_persist'):
+                        page.persist()
+                    self.assertEqual(app.settings['optimizer_aac_kbps'], 320)
+                    self.assertFalse(app.settings['optimizer_aac_surround'])
                 finally:app.destroy()
             for rate, surround, expected_aac in [(192, False, 128), (128, True, 128),
-                                                 (256, True, 128), (256, False, 256)]:
+                                                 (256, True, 128), (256, False, 256),
+                                                 (320, True, 128), (320, False, 320)]:
                 saved = {'optimizer_aac_kbps': rate, 'optimizer_aac_surround': surround}
                 with patch('hifi_app.load_settings', return_value=saved):
                     app = gui.Application()
