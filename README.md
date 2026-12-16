@@ -6,8 +6,9 @@ Windows desktop batch converter for FLAC, AAC-LC and DSD. Free to download, buil
 
 ## 直接下载（推荐）
 
-不想装环境？到 [Releases](https://github.com/benber66/benber-hifi-tools/releases/latest) 下载最新的
-`Benber-HiFi-Tools-<版本>-win-x64.zip`，解压后双击 `Benber HiFi Tools.exe` 即可使用。
+为方便直接体验，这里专门提供 **1.1.0 版** 的免安装预编译包：到
+[v1.1.0 Release](https://github.com/benber66/benber-hifi-tools/releases/tag/v1.1.0) 下载
+`Benber-HiFi-Tools-1.1.0-win-x64.zip`，解压后双击 `Benber HiFi Tools.exe` 即可使用。
 无需安装 Python、FFmpeg 或执行编译。
 
 - 适用于 Windows 11 x64（需系统自带的 .NET Framework 4.x）。
@@ -15,7 +16,8 @@ Windows desktop batch converter for FLAC, AAC-LC and DSD. Free to download, buil
 - 压缩包内附 `使用说明.txt`、`第三方组件声明.md` 与 FFmpeg 的 GPLv3 许可证全文。
 - 若浏览器提示下载的是 zip，正常解压即可；如杀毒软件误报，可核对压缩包内的文件与本项目源码。
 
-想自己构建或从源码改进？见下方[免费构建和使用](#免费构建和使用)。
+这个预编译包只对应 1.1.0 这一个版本，是为方便体验一次性提供的，不保证随源码更新。
+需要更新的版本，或想自己构建与改进，请按下方[免费构建和使用](#免费构建和使用)从源码编译。
 
 ## 选哪个档位
 
