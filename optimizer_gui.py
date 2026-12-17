@@ -22,7 +22,8 @@ from ui_support import LatestEvents, POLL_BUDGET, log_ui_error, BatchClock
 TARGET_LABELS = {'96 kHz · 保留位深': (96000, False), '48 kHz · 保留位深': (48000, False),
                  '44.1 kHz · 保留位深': (44100, False), '44.1 kHz · 最高16bit': (44100, True)}
 DSD_LABELS = {f'DSD{m} · {m * .0441:g} MHz · DSF': m for m in (64, 128)}
-TV_AAC_LABELS = {f'电视盒子 AAC-LC · {kbps} kbps': kbps for kbps in (128, 256, 320)}
+TV_AAC_LABELS = {f'电视盒子 AAC-LC · {kbps} kbps · {rate / 1000:g} kHz': (kbps, rate)
+                 for kbps, rate in ((128, 44100), (256, 44100), (320, 44100), (320, 48000))}
 AUDIO_SUFFIXES = {'.flac', '.dsf', '.dff', '.ogg'}
 
 
@@ -188,7 +189,10 @@ class OptimizerPage(ttk.Frame):
         if saved_aac in (128, 192, 256, 320):
             # Legacy 192 kbps and surround settings still migrate to stereo 128.
             kbps = saved_aac if saved_aac in (256, 320) and s.get('optimizer_aac_surround') is False else 128
-            self.target.set(f'电视盒子 AAC-LC · {kbps} kbps')
+            # Only 320 kbps offers 48 kHz; 128/256 kbps fall back to 44.1 kHz.
+            saved_aac_rate = s.get('optimizer_aac_rate', 48000)
+            rate = 48000 if kbps == 320 and saved_aac_rate == 48000 else 44100
+            self.target.set(f'电视盒子 AAC-LC · {kbps} kbps · {rate / 1000:g} kHz')
         for label, m in DSD_LABELS.items():
             if s.get('optimizer_dsd_multiplier') == m:
                 self.target.set(label)
@@ -209,6 +213,7 @@ class OptimizerPage(ttk.Frame):
         self.events = LatestEvents()
         self.busy = False
         self.plan = None
+        self.optimizer = None
         self.tools = None
         self.rows = {}
         self.active_jobs = {}
@@ -246,7 +251,7 @@ class OptimizerPage(ttk.Frame):
         level.pack(side='left', padx=8)
         self.controls.extend([workers, level])
         ttk.Label(options, text='输出档位').pack(side='left', padx=(12, 4))
-        self.target_selector = ttk.Combobox(options, textvariable=self.target, values=(*TARGET_LABELS, *DSD_LABELS, *TV_AAC_LABELS), width=26, state='readonly')
+        self.target_selector = ttk.Combobox(options, textvariable=self.target, values=(*TARGET_LABELS, *DSD_LABELS, *TV_AAC_LABELS), width=36, state='readonly')
         self.target_selector.pack(side='left')
         self.controls.append(self.target_selector)
         advanced = ttk.Frame(settings_frame)
@@ -328,7 +333,10 @@ class OptimizerPage(ttk.Frame):
         return TARGET_LABELS.get(self.target.get(), (44100, False))[1]
 
     def _aac_kbps(self):
-        return TV_AAC_LABELS.get(self.target.get(), 0)
+        return TV_AAC_LABELS.get(self.target.get(), (0, 48000))[0]
+
+    def _aac_rate(self):
+        return TV_AAC_LABELS.get(self.target.get(), (0, 48000))[1]
 
     def _dsd_multiplier(self):
         return DSD_LABELS.get(self.target.get(), 0)
@@ -339,7 +347,8 @@ class OptimizerPage(ttk.Frame):
         if (m := self._dsd_multiplier()):
             self.policy_text.set(f'FLAC / Ogg / DSF / DFF → DSD{m} · 1 bit DSF · 双声道约 {m * .6615:g} MB/分钟 · 同档 DSF 直接复制')
         elif (kbps := self._aac_kbps()):
-            self.policy_text.set(f'电视盒子 · FLAC / Ogg / DSF / DFF → AAC-LC · {kbps} kbps · 48 kHz · 双声道 · M4A')
+            rate = self._aac_rate() / 1000
+            self.policy_text.set(f'电视盒子 · FLAC / Ogg / DSF / DFF → AAC-LC · {kbps} kbps · {rate:g} kHz · 双声道 · M4A · nmr 编码器 · ABR 码率控制')
         elif self._cd_16bit():
             self.policy_text.set('DSD 转 16bit · 采样率≤44.1 kHz、位深≤16bit · 超出时转换 · 降位深用TPDF抖动 · SoXR precision=33')
         else:
@@ -392,6 +401,7 @@ class OptimizerPage(ttk.Frame):
                                  optimizer_target_rate=self._target_rate(),
                                  optimizer_cd_16bit=self._cd_16bit(),
                                  optimizer_aac_kbps=self._aac_kbps(),
+                                 optimizer_aac_rate=self._aac_rate(),
                                  optimizer_dsd_multiplier=self._dsd_multiplier(),
                                  optimizer_aac_surround=False,
                                  optimizer_notice_db=self.notice_db.get(), optimizer_red_db=self.red_db.get())
@@ -419,6 +429,7 @@ class OptimizerPage(ttk.Frame):
             self.batch_running = False
             self.pause_event.clear()
             self.pause_button.configure(text='暂停')
+            self.optimizer = None
 
     def _render_progress(self):
         completed = sum(n for status,n in self.run_counts.items() if status != '取消')
@@ -474,13 +485,14 @@ class OptimizerPage(ttk.Frame):
         target_rate = self._target_rate()
         cd_16bit = self._cd_16bit()
         aac_kbps = self._aac_kbps()
+        aac_rate = self._aac_rate()
         dsd_multiplier = self._dsd_multiplier()
 
         def worker():
             try:
                 tools = Toolchain.discover(tool_dir, self.cancel)
                 plan = scan(source, output, tools, self.cancel, self._emit, None, target_rate, cd_16bit,
-                            workers=workers, aac_kbps=aac_kbps, dsd_multiplier=dsd_multiplier)
+                            workers=workers, aac_kbps=aac_kbps, dsd_multiplier=dsd_multiplier, aac_rate=aac_rate)
                 try:
                     save_settings(self.app.app_dir / 'reports' / '音频转换预览.json', asdict(plan))
                 except OSError:
@@ -497,8 +509,8 @@ class OptimizerPage(ttk.Frame):
             source, output = self._validate()
             if (tuple(map(str, source)), str(output)) != (self.plan.sources, self.plan.output):
                 raise ValueError('路径已变化，请重新预览。')
-            selected_profile = (self._target_rate(), self._cd_16bit(), self._aac_kbps(), False, self._dsd_multiplier())
-            if selected_profile != (self.plan.target_rate, self.plan.cd_16bit, self.plan.aac_kbps, self.plan.aac_surround, self.plan.dsd_multiplier):
+            selected_profile = (self._target_rate(), self._cd_16bit(), self._aac_kbps(), self._aac_rate(), False, self._dsd_multiplier())
+            if selected_profile != (self.plan.target_rate, self.plan.cd_16bit, self.plan.aac_kbps, self.plan.aac_rate, self.plan.aac_surround, self.plan.dsd_multiplier):
                 raise ValueError('输出档位已变化，请重新预览。')
             workers, level = self.workers.get(), self.compression.get()
             optimizer = Optimizer(self.tools, self.cancel, self._emit, workers, level,
@@ -506,6 +518,7 @@ class OptimizerPage(ttk.Frame):
         except Exception as exc:
             messagebox.showerror('优化设置', str(exc), parent=self)
             return
+        self.optimizer = optimizer
         self.cancel.clear()
         self.pause_event.clear()
         self.batch_running = True
@@ -559,6 +572,7 @@ class OptimizerPage(ttk.Frame):
     def stop(self):
         self.cancel.set()
         self.pause_event.clear()
+        self.worker_selector.configure(state='disabled')
         self.pause_button.configure(state='disabled')
         self.stop_button.configure(state='disabled')
         self.status.set('正在取消、结束在途FFmpeg并清理临时文件；已完成成品保留。')
@@ -567,9 +581,19 @@ class OptimizerPage(ttk.Frame):
         if not self.busy or not self.batch_running or self.cancel.is_set():
             return
         if self.pause_event.is_set():
+            try:
+                workers = self.workers.get()
+                validate_workers(workers)
+            except Exception as exc:
+                messagebox.showerror('并行任务数', str(exc), parent=self)
+                return
+            if self.optimizer is not None:
+                self.optimizer.set_workers(workers)
+                self.persist()
             self.pause_event.clear()
+            self.worker_selector.configure(state='disabled')
             self.pause_button.configure(text='暂停')
-            self.status.set('继续处理剩余清单；已完成成品保留。')
+            self.status.set(f'继续处理剩余清单（{workers} 个并行任务）；已完成成品保留。')
         else:
             self.pause_event.set()
             self.pause_button.configure(text='继续')
@@ -650,9 +674,12 @@ class OptimizerPage(ttk.Frame):
                         self.active_jobs[name] = fraction
                 elif kind == 'paused':
                     if data and self.pause_event.is_set():
-                        self.status.set('已暂停：在途任务均已安全完成，剩余清单等待继续；可以取消。')
+                        self.status.set('已暂停：在途任务均已安全完成，剩余清单等待继续；恢复前可重新选择并行任务数，然后点“继续”。仍可取消。')
+                        if self.busy and self.batch_running and not self.cancel.is_set():
+                            self.worker_selector.configure(state='normal')
                     elif not data and not self.pause_event.is_set():
                         self.status.set('已继续处理剩余文件。')
+                        self.worker_selector.configure(state='disabled')
                 elif kind == 'result':
                     self.run_counts[data.status] += 1
                     self.active_jobs.pop(data.relative, None)

@@ -36,6 +36,8 @@ from preferences import load_settings, save_settings
 POLICY = 'soxr33-f64-four-profiles-v5'
 AAC_RATES = (128, 192, 256, 320)
 AAC_SURROUND_RATES = (128, 256)
+AAC_TARGET_RATES = (44100, 48000)
+AAC_RATE_CONTROL = 'abr'
 TARGET_RATES = (44100, 48000, 96000)
 DEFAULT_TARGET_RATE = 44100
 INDEX = '.flac-optimizer-index.json'
@@ -147,6 +149,17 @@ def _lift_file_roots(roots):
 def validate_workers(workers):
     if type(workers) is not int or workers < 1:
         raise ValueError('并行任务数必须为正整数。')
+
+
+def aac_coder(kbps):
+    """All AAC tiers use FFmpeg 9.1's NMR coder with ABR rate control.
+
+    NMR's default CBR mode degrades the side channel at 256/320 kbps; ABR
+    (constant-quality target) is the intended high-quality mode of the coder.
+    """
+    if kbps not in AAC_RATES:
+        raise ValueError('不支持的 AAC 码率。')
+    return 'nmr'
 
 
 def check_cancel(cancel):
@@ -371,6 +384,7 @@ class Plan:
     aac_kbps: int = 0
     aac_surround: bool = False
     dsd_multiplier: int = 0
+    aac_rate: int = 48000
     sources: tuple[str, ...] = ()
     merged: bool = False
 
@@ -379,7 +393,7 @@ class Plan:
             return f'DSD{self.dsd_multiplier} · {44100*self.dsd_multiplier} Hz · 1 bit · DSF'
         if self.aac_kbps:
             layout = '5.0 后环绕' if self.aac_surround else '双声道'
-            return f'AAC-LC · {self.aac_kbps} kbps · 48 kHz · {layout} · M4A'
+            return f'AAC-LC · {self.aac_kbps} kbps · {self.aac_rate / 1000:g} kHz · {layout} · M4A'
         depth = '≤16bit' if self.cd_16bit else '源位深'
         return f'{self.target_rate} Hz / {depth}'
 
@@ -390,9 +404,10 @@ class Plan:
             return 'dsf-128-sdm5-v2'
         if self.dsd_multiplier:
             return f'dsf-{self.dsd_multiplier}-sdm5-v1'
-        if self.aac_surround:
-            return f'aac-lc-48000-5.0-back-{self.aac_kbps}-v1'
-        return f'aac-lc-48000-stereo-{self.aac_kbps}-v1' if self.aac_kbps else POLICY
+        if self.aac_kbps:
+            layout = '5.0-back' if self.aac_surround else 'stereo'
+            return f'aac-lc-{self.aac_rate}-{layout}-{self.aac_kbps}-{aac_coder(self.aac_kbps)}-{AAC_RATE_CONTROL}-v2'
+        return POLICY
 
     def summary(self):
         return dict(Counter(j.action for j in self.jobs))
@@ -499,28 +514,28 @@ def _aac_tags(source, output):
     result.save()
 
 
-def _validate_aac(path, info, tools, cancel, surround=False):
+def _validate_aac(path, info, tools, cancel, surround=False, rate=48000):
     stream, container = _probe_stream(path, tools, cancel)
     channels, layout = (5, '5.0') if surround else (2, 'stereo')
     if ('m4a' not in container['format_name'].split(',') or stream['codec_name'] != 'aac'
-            or stream.get('profile') != 'LC' or int(stream['sample_rate']) != 48000
+            or stream.get('profile') != 'LC' or int(stream['sample_rate']) != rate
             or stream['channels'] != channels or stream.get('channel_layout') != layout):
-        raise ValueError(f'M4A 输出未通过 AAC-LC、48 kHz、{layout} 声道布局校验。')
+        raise ValueError(f'M4A 输出未通过 AAC-LC、{rate / 1000:g} kHz、{layout} 声道布局校验。')
     if abs(float(stream.get('duration') or container['duration']) - info.duration) > .15:
         raise ValueError('AAC 音频时长与源文件不一致。')
     _run([tools.ffmpeg, '-v', 'error', '-xerror', '-i', path, '-map', '0:a:0',
           '-f', 'null', '-'], cancel, timeout=7200)
 
 
-def _encode_aac(source, output, job, kbps, tools, cancel, progress, surround=False):
+def _encode_aac(source, output, job, kbps, tools, cancel, progress, surround=False, rate=48000):
     info = job.info
     args = [tools.ffmpeg, '-hide_banner', '-v', 'error', '-xerror', '-nostdin',
             '-y', '-threads', '1', '-filter_threads', '1']
     blocks = _audio_input(args, source, job, tools, cancel)
     args += ['-map', '0:a:0', '-map_metadata', '-1']
     filters = []
-    if info.rate != 48000:
-        filters.append(soxr_filter(48000))
+    if info.rate != rate:
+        filters.append(soxr_filter(rate))
     if surround:
         if info.channels == 1:
             filters.append('pan=5.0|FL=0.85*c0|FR=0.85*c0|FC=0.8*c0|BL=0*c0|BR=0*c0')
@@ -531,11 +546,11 @@ def _encode_aac(source, output, job, kbps, tools, cancel, progress, surround=Fal
     if filters:
         args += ['-af', ','.join(filters)]
     args += ['-ac', '5' if surround else '2', '-c:a', 'aac', '-profile:a', 'aac_low',
-             '-aac_coder', 'nmr', '-b:a', f'{kbps}k',
+             '-aac_coder', aac_coder(kbps), '-aac_rc', AAC_RATE_CONTROL, '-b:a', f'{kbps}k',
              '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', '-f', 'ipod', output]
     _run(args, cancel, timeout=7200, input_blocks=blocks, progress=progress)
     _aac_tags(source, output)
-    _validate_aac(output, info, tools, cancel, surround)
+    _validate_aac(output, info, tools, cancel, surround, rate)
 
 
 def _safe_target(root: Path, relative: str):
@@ -600,7 +615,7 @@ def _pcm_stats(path: Path, cancel, *, details=False, tools=None):
 
 def scan(source: Path | tuple | list, output: Path, tools: Toolchain, cancel, emit=lambda *a: None, selected=None,
          target_rate=DEFAULT_TARGET_RATE, cd_16bit=True, *, workers=DEFAULT_WORKERS, aac_kbps=0,
-         aac_surround=False, dsd_multiplier=0) -> Plan:
+         aac_surround=False, dsd_multiplier=0, aac_rate=48000) -> Plan:
     if type(dsd_multiplier) is not int or dsd_multiplier not in (0, 64, 128) or (dsd_multiplier and aac_kbps):
         raise ValueError('请选择单一输出档位，DSD 仅支持 64 或 128。')
     validate_workers(workers)
@@ -608,6 +623,10 @@ def scan(source: Path | tuple | list, output: Path, tools: Toolchain, cancel, em
         raise ValueError('AAC 双声道档的码率必须为 128、192、256 或 320 kbps。')
     if aac_surround and aac_kbps not in AAC_SURROUND_RATES:
         raise ValueError('AAC 5.0 档的码率必须为 128 或 256 kbps。')
+    if aac_kbps and (type(aac_rate) is not int or aac_rate not in AAC_TARGET_RATES):
+        raise ValueError('AAC 目标采样率必须为 44100 或 48000 Hz。')
+    if not aac_kbps:
+        aac_rate = 48000
     target_sample_rate(1, target_rate)  # Validate even for an empty source.
     target_bit_depth(16, target_rate, cd_16bit)
     cd_16bit = target_rate == 44100 and cd_16bit
@@ -619,7 +638,8 @@ def scan(source: Path | tuple | list, output: Path, tools: Toolchain, cancel, em
     index = load_settings(output / INDEX)
     jobs = []
     categories = {}
-    plan = Plan(str(source), str(output), jobs, categories, tools.version, target_rate, cd_16bit, aac_kbps, aac_surround, dsd_multiplier)
+    plan = Plan(str(source), str(output), jobs, categories, tools.version, target_rate, cd_16bit, aac_kbps,
+                aac_surround, dsd_multiplier, aac_rate)
     plan.sources = tuple(map(str, roots))
     plan.merged = merged
     extensions = ('.flac', '.dsf', '.dff') + (('.ogg',) if aac_kbps or dsd_multiplier else ())
@@ -779,7 +799,7 @@ def scan(source: Path | tuple | list, output: Path, tools: Toolchain, cancel, em
                         and entry.get('target_rate') == target_rate and entry.get('cd_16bit') == cd_16bit
                         and entry.get('output_sha256') == sha256(target, cancel)):
                     if is_aac:
-                        _validate_aac(target, job.info, tools, cancel, aac_surround)
+                        _validate_aac(target, job.info, tools, cancel, aac_surround, aac_rate)
                     elif dsd_multiplier and job.info:
                         _validate_dsd(target, job.info, dsd_multiplier, tools, cancel)
                     elif is_flac or job.kind in dsd.KINDS:
@@ -1139,6 +1159,11 @@ class Optimizer:
             raise ValueError('衰减提示阈值必须满足 0 ≤ 普通阈值 < 红色阈值。')
         self.auto_anticlip, self.notice_db, self.red_db = bool(auto_anticlip), notice_db, red_db
 
+    def set_workers(self, workers):
+        """Change the concurrency limit; applies at the next pause/resume or idle boundary."""
+        validate_workers(workers)
+        self.workers = workers
+
     def _one(self, plan, job):
         start = time.monotonic()
         temporary = None
@@ -1192,7 +1217,7 @@ class Optimizer:
             elif is_aac:
                 _encode_aac(src, temporary, job, plan.aac_kbps, self.tools, self.cancel,
                             lambda seconds: self.emit('progress', (job.relative, min(.95, seconds / job.info.duration))),
-                            plan.aac_surround)
+                            plan.aac_surround, plan.aac_rate)
             else:
                 i = job.info
                 output_bits = target_bit_depth(i.bits, plan.target_rate, plan.cd_16bit)
@@ -1332,8 +1357,11 @@ class Optimizer:
                 result = Outcome(j.relative, status, detail, kind=j.kind, audio=j.audio, warning_level=severity)
                 results.append(result)
                 self.emit('result', result)
-        # At most workers futures exist. No unbounded executor queue.
-        with ThreadPoolExecutor(max_workers=self.workers, thread_name_prefix='flac-opt') as pool:
+        # At most workers futures exist. No unbounded executor queue. The pool
+        # is rebuilt at an idle boundary if the worker count changed while paused.
+        pool = ThreadPoolExecutor(max_workers=self.workers, thread_name_prefix='flac-opt')
+        pool_workers = self.workers
+        try:
             iterator = iter(pending_jobs)
             futures = {}
             remaining = len(pending_jobs)
@@ -1348,6 +1376,10 @@ class Optimizer:
                         self.cancel.wait(.05)
                     if not self.cancel.is_set():
                         self.emit('paused', False)
+                if not futures and self.workers != pool_workers:
+                    pool.shutdown(wait=False)
+                    pool_workers = self.workers
+                    pool = ThreadPoolExecutor(max_workers=pool_workers, thread_name_prefix='flac-opt')
                 while not exhausted and not self.cancel.is_set() and not self.pause.is_set() and len(futures) < self.workers:
                     job = next(iterator, None)
                     if job is None:
@@ -1383,6 +1415,8 @@ class Optimizer:
                     self.emit('result', result)
                 if index_updates and time.monotonic() - last_save >= 5:
                     flush_index()
+        finally:
+            pool.shutdown(wait=True)
         flush_index()
         completed = {r.relative for r in results}
         for job in plan.jobs:
@@ -1435,6 +1469,8 @@ def summarize(plan, results, cancelled):
             'destinations': {j.relative: j.destination for j in plan.jobs if j.destination} if plan.merged else {},
             'output': plan.output, 'policy': plan.policy(), 'target_rate': plan.target_rate,
             'cd_16bit': plan.cd_16bit, 'aac_kbps': plan.aac_kbps, 'aac_surround': plan.aac_surround,
+            'aac_rate': plan.aac_rate, 'aac_coder': aac_coder(plan.aac_kbps) if plan.aac_kbps else '',
+            'aac_rc': AAC_RATE_CONTROL if plan.aac_kbps else '',
             'profile': plan.profile(), 'dsd_multiplier': plan.dsd_multiplier, 'scanned_dsd': sum(j.kind in dsd.KINDS for j in plan.jobs), 'tool_version': plan.tool_version,
             'cancelled': cancelled, 'scanned_flac': sum(j.kind == 'flac' for j in plan.jobs),
             'scanned_source_bytes': sum(j.size for j in plan.jobs if j.info),

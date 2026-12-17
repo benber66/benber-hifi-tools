@@ -234,6 +234,48 @@ def run(report: Path):
             self.assertEqual(scan(self.source, self.output, tools, self.cancel, aac_kbps=128).summary(),
                              {'转换': 1, '冲突': 2})
 
+        def test_aac_rate_options_and_coder_selection(self):
+            import flac_optimizer as mod
+            from flac_optimizer import _probe_stream
+            synthesize(self.source / '歌.flac', rate=96000, bits=24, seconds=.6, tags=True)
+            policies = {
+                (128, 48000): 'aac-lc-48000-stereo-128-nmr-abr-v2',
+                (128, 44100): 'aac-lc-44100-stereo-128-nmr-abr-v2',
+                (256, 48000): 'aac-lc-48000-stereo-256-nmr-abr-v2',
+                (256, 44100): 'aac-lc-44100-stereo-256-nmr-abr-v2',
+                (320, 48000): 'aac-lc-48000-stereo-320-nmr-abr-v2',
+                (320, 44100): 'aac-lc-44100-stereo-320-nmr-abr-v2',
+            }
+            with self.assertRaises(ValueError):
+                scan(self.source, self.output, tools, self.cancel, aac_kbps=128, aac_rate=32000)
+            for (kbps, rate), expected_policy in policies.items():
+                target = self.root / f'aac-{kbps}-{rate}'
+                plan = scan(self.source, target, tools, self.cancel, aac_kbps=kbps, aac_rate=rate)
+                self.assertEqual(plan.policy(), expected_policy)
+                self.assertEqual(plan.aac_rate, rate)
+                self.assertIn(f'{rate / 1000:g} kHz', plan.profile())
+                recorded = []
+                original = mod._run
+                def capture(args, *a, **kw):
+                    recorded.append([str(x) for x in args])
+                    return original(args, *a, **kw)
+                with patch('flac_optimizer._run', side_effect=capture):
+                    result = Optimizer(tools, self.cancel, workers=2).run(plan)
+                self.assertEqual(result['counts'], {'已转换': 1}, result['failed_files'])
+                self.assertEqual(result['aac_rate'], rate)
+                self.assertEqual(result['aac_coder'], 'nmr')
+                self.assertEqual(result['aac_rc'], 'abr')
+                encodes = [a for a in recorded if '-c:a' in a and 'aac' in a]
+                self.assertTrue(encodes)
+                self.assertEqual([a[a.index('-aac_coder') + 1] for a in encodes], ['nmr'])
+                self.assertEqual([a[a.index('-aac_rc') + 1] for a in encodes], ['abr'])
+                stream, _ = _probe_stream(target / '歌.m4a', tools, self.cancel)
+                self.assertEqual((stream['codec_name'], stream['profile'], int(stream['sample_rate']), int(stream['channels'])),
+                                 ('aac', 'LC', rate, 2))
+                self.assertEqual(scan(self.source, target, tools, self.cancel, aac_kbps=kbps, aac_rate=rate).summary(), {'跳过': 1})
+                other_rate = 44100 if rate == 48000 else 48000
+                self.assertEqual(scan(self.source, target, tools, self.cancel, aac_kbps=kbps, aac_rate=other_rate).summary(), {'冲突': 1})
+
         def test_aac_surround_layout_routing_and_stereo_isolation(self):
             import numpy as np
             import soundfile as sf
@@ -251,7 +293,8 @@ def run(report: Path):
             stream, _ = _probe_stream(target, tools, self.cancel)
             self.assertEqual((stream['profile'], stream['sample_rate'], stream['channels'], stream['channel_layout']),
                              ('LC', '48000', 5, '5.0'))
-            self.assertAlmostEqual(int(stream['bit_rate']), 256000, delta=50000)
+            self.assertLessEqual(int(stream['bit_rate']), 280000)
+            self.assertGreater(int(stream['bit_rate']), 100000)
             pcm = self.root / 'decoded.f32'
             _run([tools.ffmpeg, '-v', 'error', '-i', target, '-f', 'f32le', pcm], self.cancel)
             decoded = np.fromfile(pcm, dtype='<f4').reshape(-1, 5)
@@ -268,7 +311,7 @@ def run(report: Path):
                                   aac_surround=True).summary(), {'冲突': 1})
             low_output = self.root / 'aac-5.0-128'
             low = scan(self.source, low_output, tools, self.cancel, aac_kbps=128, aac_surround=True)
-            self.assertEqual(low.policy(), 'aac-lc-48000-5.0-back-128-v1')
+            self.assertEqual(low.policy(), 'aac-lc-48000-5.0-back-128-nmr-abr-v2')
             self.assertEqual(Optimizer(tools, self.cancel).run(low)['counts'], {'已转换': 1})
             low_stream, _ = _probe_stream(low_output / '上混.m4a', tools, self.cancel)
             self.assertEqual(low_stream['channel_layout'], '5.0')
@@ -686,6 +729,51 @@ def run(report: Path):
             finally:
                 self.cancel.set();pause.clear();thread.join(5)
 
+        def test_pause_resume_can_change_workers(self):
+            for n in range(6):
+                synthesize(self.source / f'{n}.flac', seconds=.2)
+            plan = scan(self.source, self.output, tools, self.cancel, workers=2)
+            pause = threading.Event(); ack = threading.Event(); results = []; errors = []
+            optimizer = Optimizer(tools, self.cancel, workers=1, pause=pause)
+            active = [0]; peak = [0]; guard = threading.Lock()
+            original_one = optimizer._one
+            def counted(plan_arg, job):
+                with guard:
+                    active[0] += 1
+                    peak[0] = max(peak[0], active[0])
+                try:
+                    return original_one(plan_arg, job)
+                finally:
+                    with guard:
+                        active[0] -= 1
+            optimizer._one = counted
+            def emit(kind, data):
+                if kind == 'started' and not ack.is_set():
+                    pause.set()
+                elif kind == 'paused' and data:
+                    ack.set()
+            optimizer.emit = emit
+            def run():
+                try:
+                    results.append(optimizer.run(plan))
+                except Exception as exc:
+                    errors.append(exc)
+            thread = threading.Thread(target=run); thread.start()
+            try:
+                self.assertTrue(ack.wait(20), 'pause never acknowledged')
+                self.assertEqual(peak[0], 1)
+                with self.assertRaises(ValueError):
+                    optimizer.set_workers(0)
+                optimizer.set_workers(3)
+                pause.clear(); thread.join(30)
+                self.assertFalse(thread.is_alive())
+                self.assertFalse(errors, errors)
+                self.assertEqual(results[0]['counts'], {'已转换': 6})
+                self.assertEqual(results[0]['workers'], 3)
+                self.assertGreaterEqual(peak[0], 2)
+            finally:
+                self.cancel.set(); pause.clear(); thread.join(10)
+
         def test_pause_buttons_and_bounded_telemetry(self):
             import hifi_app as gui
             from ui_support import LatestEvents
@@ -693,11 +781,22 @@ def run(report: Path):
             try:
                 page=app.optimizer
                 page.batch_running=True;page._set_busy(True)
+                self.assertEqual(str(page.worker_selector['state']),'disabled')
                 page.pause_button.invoke()
                 self.assertTrue(page.pause_event.is_set())
                 self.assertEqual(page.pause_button['text'],'继续')
-                page.pause_button.invoke()
+                page.events.put(('paused',True))
+                page._poll()
+                self.assertEqual(str(page.worker_selector['state']),'normal')
+                calls=[]
+                page.optimizer=type('FakeOptimizer',(),{'set_workers':lambda self,w:calls.append(w)})()
+                page.workers.set(4)
+                with patch.object(page,'persist'):
+                    page.pause_button.invoke()
                 self.assertFalse(page.pause_event.is_set())
+                self.assertEqual(calls,[4])
+                self.assertEqual(str(page.worker_selector['state']),'disabled')
+                page.optimizer=None
                 page.pause_button.invoke();page.stop()
                 self.assertTrue(page.cancel.is_set());self.assertFalse(page.pause_event.is_set())
                 queue=LatestEvents()
@@ -937,8 +1036,8 @@ def run(report: Path):
                     page=app.optimizer
                     self.assertEqual(page._cd_16bit(),expected)
                     self.assertEqual(tuple(page.target_selector['values'])[-2:],
-                                     ('电视盒子 AAC-LC · 256 kbps', '电视盒子 AAC-LC · 320 kbps'))
-                    self.assertEqual(len(page.target_selector['values']), 9)
+                                     ('电视盒子 AAC-LC · 320 kbps · 44.1 kHz', '电视盒子 AAC-LC · 320 kbps · 48 kHz'))
+                    self.assertEqual(len(page.target_selector['values']), 10)
                     for label, expected_m in zip(page.target_selector['values'][4:6], (64, 128)):
                         page.target.set(label)
                         self.assertEqual(page._dsd_multiplier(), expected_m)
@@ -957,37 +1056,47 @@ def run(report: Path):
                     self.assertEqual(page._target_rate(),44100)
                     self.assertTrue(page._cd_16bit())
                     page.plan = object()
-                    page.target.set('电视盒子 AAC-LC · 128 kbps')
+                    page.target.set('电视盒子 AAC-LC · 128 kbps · 44.1 kHz')
                     self.assertIsNone(page.plan)
                     self.assertEqual(str(page.quality_button['state']), 'disabled')
                     with patch.object(app, '_persist'):
                         page.persist()
                     self.assertEqual(app.settings['optimizer_aac_kbps'], 128)
+                    self.assertEqual(app.settings['optimizer_aac_rate'], 44100)
                     self.assertFalse(app.settings['optimizer_aac_surround'])
                     page.plan = object()
-                    page.target.set('电视盒子 AAC-LC · 256 kbps')
+                    page.target.set('电视盒子 AAC-LC · 256 kbps · 44.1 kHz')
                     self.assertIsNone(page.plan)
                     with patch.object(app, '_persist'):
                         page.persist()
                     self.assertEqual(app.settings['optimizer_aac_kbps'], 256)
+                    self.assertEqual(app.settings['optimizer_aac_rate'], 44100)
                     self.assertFalse(app.settings['optimizer_aac_surround'])
                     page.plan = object()
-                    page.target.set('电视盒子 AAC-LC · 320 kbps')
+                    page.target.set('电视盒子 AAC-LC · 320 kbps · 48 kHz')
                     self.assertIsNone(page.plan)
                     with patch.object(app, '_persist'):
                         page.persist()
                     self.assertEqual(app.settings['optimizer_aac_kbps'], 320)
+                    self.assertEqual(app.settings['optimizer_aac_rate'], 48000)
                     self.assertFalse(app.settings['optimizer_aac_surround'])
                 finally:app.destroy()
-            for rate, surround, expected_aac in [(192, False, 128), (128, True, 128),
-                                                 (256, True, 128), (256, False, 256),
-                                                 (320, True, 128), (320, False, 320)]:
+            for rate, surround, saved_rate, expected_aac, expected_rate in [
+                    (192, False, None, 128, 44100), (128, True, None, 128, 44100),
+                    (128, False, None, 128, 44100), (128, False, 48000, 128, 44100),
+                    (256, True, None, 128, 44100), (256, False, None, 256, 44100),
+                    (256, False, 48000, 256, 44100), (320, True, None, 128, 44100),
+                    (320, False, None, 320, 48000), (320, False, 48000, 320, 48000),
+                    (320, False, 44100, 320, 44100)]:
                 saved = {'optimizer_aac_kbps': rate, 'optimizer_aac_surround': surround}
+                if saved_rate is not None:
+                    saved['optimizer_aac_rate'] = saved_rate
                 with patch('hifi_app.load_settings', return_value=saved):
                     app = gui.Application()
                     app.withdraw()
                 try:
                     self.assertEqual(app.optimizer._aac_kbps(), expected_aac)
+                    self.assertEqual(app.optimizer._aac_rate(), expected_rate)
                 finally:
                     app.destroy()
 
