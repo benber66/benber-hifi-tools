@@ -339,7 +339,7 @@ class OptimizerPage(ttk.Frame):
         if (m := self._dsd_multiplier()):
             self.policy_text.set(f'FLAC / Ogg / DSF / DFF → DSD{m} · 1 bit DSF · 双声道约 {m * .6615:g} MB/分钟 · 同档 DSF 直接复制')
         elif (kbps := self._aac_kbps()):
-            self.policy_text.set(f'电视盒子 · FLAC / Ogg / DSF / DFF → AAC-LC · {kbps} kbps · 44.1 kHz · 双声道 · M4A')
+            self.policy_text.set(f'电视盒子 · FLAC / Ogg / DSF / DFF → AAC-LC · {kbps} kbps · 48 kHz · 双声道 · M4A')
         elif self._cd_16bit():
             self.policy_text.set('DSD 转 16bit · 采样率≤44.1 kHz、位深≤16bit · 超出时转换 · 降位深用TPDF抖动 · SoXR precision=33')
         else:

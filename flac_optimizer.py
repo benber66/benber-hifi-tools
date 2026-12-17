@@ -379,7 +379,7 @@ class Plan:
             return f'DSD{self.dsd_multiplier} · {44100*self.dsd_multiplier} Hz · 1 bit · DSF'
         if self.aac_kbps:
             layout = '5.0 后环绕' if self.aac_surround else '双声道'
-            return f'AAC-LC · {self.aac_kbps} kbps · 44.1 kHz · {layout} · M4A'
+            return f'AAC-LC · {self.aac_kbps} kbps · 48 kHz · {layout} · M4A'
         depth = '≤16bit' if self.cd_16bit else '源位深'
         return f'{self.target_rate} Hz / {depth}'
 
@@ -391,8 +391,8 @@ class Plan:
         if self.dsd_multiplier:
             return f'dsf-{self.dsd_multiplier}-sdm5-v1'
         if self.aac_surround:
-            return f'aac-lc-44100-5.0-back-{self.aac_kbps}-v1'
-        return f'aac-lc-44100-stereo-{self.aac_kbps}-v1' if self.aac_kbps else POLICY
+            return f'aac-lc-48000-5.0-back-{self.aac_kbps}-v1'
+        return f'aac-lc-48000-stereo-{self.aac_kbps}-v1' if self.aac_kbps else POLICY
 
     def summary(self):
         return dict(Counter(j.action for j in self.jobs))
@@ -503,9 +503,9 @@ def _validate_aac(path, info, tools, cancel, surround=False):
     stream, container = _probe_stream(path, tools, cancel)
     channels, layout = (5, '5.0') if surround else (2, 'stereo')
     if ('m4a' not in container['format_name'].split(',') or stream['codec_name'] != 'aac'
-            or stream.get('profile') != 'LC' or int(stream['sample_rate']) != 44100
+            or stream.get('profile') != 'LC' or int(stream['sample_rate']) != 48000
             or stream['channels'] != channels or stream.get('channel_layout') != layout):
-        raise ValueError(f'M4A 输出未通过 AAC-LC、44.1 kHz、{layout} 声道布局校验。')
+        raise ValueError(f'M4A 输出未通过 AAC-LC、48 kHz、{layout} 声道布局校验。')
     if abs(float(stream.get('duration') or container['duration']) - info.duration) > .15:
         raise ValueError('AAC 音频时长与源文件不一致。')
     _run([tools.ffmpeg, '-v', 'error', '-xerror', '-i', path, '-map', '0:a:0',
@@ -519,8 +519,8 @@ def _encode_aac(source, output, job, kbps, tools, cancel, progress, surround=Fal
     blocks = _audio_input(args, source, job, tools, cancel)
     args += ['-map', '0:a:0', '-map_metadata', '-1']
     filters = []
-    if info.rate != 44100:
-        filters.append(soxr_filter(44100))
+    if info.rate != 48000:
+        filters.append(soxr_filter(48000))
     if surround:
         if info.channels == 1:
             filters.append('pan=5.0|FL=0.85*c0|FR=0.85*c0|FC=0.8*c0|BL=0*c0|BR=0*c0')
@@ -530,7 +530,8 @@ def _encode_aac(source, output, job, kbps, tools, cancel, progress, surround=Fal
             filters.append('pan=5.0|FL=0.85*c0|FR=0.85*c1|FC=0.4*c0+0.4*c1|BL=0.35*c0-0.35*c1|BR=0.35*c1-0.35*c0')
     if filters:
         args += ['-af', ','.join(filters)]
-    args += ['-ac', '5' if surround else '2', '-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', f'{kbps}k',
+    args += ['-ac', '5' if surround else '2', '-c:a', 'aac', '-profile:a', 'aac_low',
+             '-aac_coder', 'nmr', '-b:a', f'{kbps}k',
              '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', '-f', 'ipod', output]
     _run(args, cancel, timeout=7200, input_blocks=blocks, progress=progress)
     _aac_tags(source, output)

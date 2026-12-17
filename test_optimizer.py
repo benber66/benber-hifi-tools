@@ -216,7 +216,7 @@ def run(report: Path):
                 for name in ('中文.m4a', 'mono.m4a'):
                     stream, container = _probe_stream(target / name, tools, self.cancel)
                     self.assertEqual((stream['codec_name'], stream['profile'], stream['sample_rate'], stream['channels']),
-                                     ('aac', 'LC', '44100', 2))
+                                     ('aac', 'LC', '48000', 2))
                     self.assertIn('m4a', container['format_name'])
                     self.assertAlmostEqual(float(stream['duration']), 3, delta=.15)
                 track = MP4(target / '中文.m4a')
@@ -250,7 +250,7 @@ def run(report: Path):
             target = self.output / '上混.m4a'
             stream, _ = _probe_stream(target, tools, self.cancel)
             self.assertEqual((stream['profile'], stream['sample_rate'], stream['channels'], stream['channel_layout']),
-                             ('LC', '44100', 5, '5.0'))
+                             ('LC', '48000', 5, '5.0'))
             self.assertAlmostEqual(int(stream['bit_rate']), 256000, delta=50000)
             pcm = self.root / 'decoded.f32'
             _run([tools.ffmpeg, '-v', 'error', '-i', target, '-f', 'f32le', pcm], self.cancel)
@@ -268,7 +268,7 @@ def run(report: Path):
                                   aac_surround=True).summary(), {'冲突': 1})
             low_output = self.root / 'aac-5.0-128'
             low = scan(self.source, low_output, tools, self.cancel, aac_kbps=128, aac_surround=True)
-            self.assertEqual(low.policy(), 'aac-lc-44100-5.0-back-128-v1')
+            self.assertEqual(low.policy(), 'aac-lc-48000-5.0-back-128-v1')
             self.assertEqual(Optimizer(tools, self.cancel).run(low)['counts'], {'已转换': 1})
             low_stream, _ = _probe_stream(low_output / '上混.m4a', tools, self.cancel)
             self.assertEqual(low_stream['channel_layout'], '5.0')
