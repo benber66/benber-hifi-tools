@@ -16,7 +16,7 @@ import tkinter as tk
 from preferences import save_settings
 from flac_optimizer import (Toolchain, Optimizer, scan, validate_sources, canonical,
                             DEFAULT_WORKERS, DEFAULT_COMPRESSION,
-                            Cancelled, validate_workers)
+                            Cancelled, validate_workers, validate_compression)
 from ui_support import LatestEvents, POLL_BUDGET, log_ui_error, BatchClock
 
 TARGET_LABELS = {'96 kHz · 保留位深': (96000, False), '48 kHz · 保留位深': (48000, False),
@@ -178,7 +178,12 @@ class OptimizerPage(ttk.Frame):
         # explicit compression choices remain persistent within this profile.
         self.pcm_workers = self.workers
         self.dsd_workers = tk.IntVar(value=s.get('optimizer_dsd_workers', 8))
-        self.compression = tk.IntVar(value=s.get('optimizer_compression', DEFAULT_COMPRESSION)
+        saved_level = s.get('optimizer_compression', DEFAULT_COMPRESSION)
+        try:
+            validate_compression(saved_level)
+        except ValueError:
+            saved_level = DEFAULT_COMPRESSION
+        self.compression = tk.IntVar(value=saved_level
                                      if s.get('optimizer_encoding_profile') == 'cd16-level12-v1' else DEFAULT_COMPRESSION)
         saved_rate = s.get('optimizer_target_rate', 96000)
         saved_cd = saved_rate == 44100 and s.get('optimizer_cd_16bit', True)
@@ -248,9 +253,11 @@ class OptimizerPage(ttk.Frame):
                                textvariable=self.workers, width=5)
         self.worker_selector = workers
         workers.pack(side='left', padx=(8, 16))
-        ttk.Label(options, text='FLAC压缩级别（不影响音质）').pack(side='left')
+        ttk.Label(options, text='FLAC压缩级别 0～12（不影响音质）').pack(side='left')
         level = ttk.Spinbox(options, from_=0, to=12, textvariable=self.compression, width=4)
         level.pack(side='left', padx=8)
+        level.bind('<FocusOut>', self._clamp_compression)
+        level.bind('<Return>', self._clamp_compression)
         self.controls.extend([workers, level])
         ttk.Label(options, text='输出档位').pack(side='left', padx=(12, 4))
         self.target_selector = ttk.Combobox(options, textvariable=self.target, values=(*TARGET_LABELS, *DSD_LABELS, *TV_AAC_LABELS), width=36, state='readonly')
@@ -373,6 +380,23 @@ class OptimizerPage(ttk.Frame):
         for widget in self.anticlip_controls:
             widget.configure(state=anticlip_state)
 
+    def _compression_level(self):
+        try:
+            level = self.compression.get()
+        except (tk.TclError, ValueError):
+            raise ValueError('FLAC 压缩级别必须为 0～12 的整数。')
+        validate_compression(level)
+        return level
+
+    def _clamp_compression(self, *_):
+        try:
+            level = self.compression.get()
+        except (tk.TclError, ValueError):
+            level = DEFAULT_COMPRESSION
+        clamped = min(max(level, 0), 12)
+        if clamped != level:
+            self.compression.set(clamped)
+
     def _paths(self):
         return [Path(p.strip()) for p in self.source.get().split('|') if p.strip()]
 
@@ -422,11 +446,16 @@ class OptimizerPage(ttk.Frame):
             self.start_button.configure(state='disabled')
 
     def persist(self):
+        try:
+            level = self._compression_level()
+        except ValueError:
+            level = DEFAULT_COMPRESSION
+            self.compression.set(level)
         self.app.settings.update(optimizer_source=str(self._paths()[0]) if self._paths() else '',
                                  optimizer_sources=list(map(str, self._paths())), optimizer_output=self.output.get().strip(),
                                  ffmpeg_dir=self.tool_dir.get().strip(), optimizer_workers=self.pcm_workers.get(),
                                  optimizer_dsd_workers=self.dsd_workers.get(),
-                                 optimizer_compression=self.compression.get(), optimizer_anticlip=self.anticlip.get(),
+                                 optimizer_compression=level, optimizer_anticlip=self.anticlip.get(),
                                  optimizer_encoding_profile='cd16-level12-v1',
                                  optimizer_target_rate=self._target_rate(),
                                  optimizer_cd_16bit=self._cd_16bit(),
@@ -490,9 +519,10 @@ class OptimizerPage(ttk.Frame):
             source, output = self._validate()
             workers = self.workers.get()
             validate_workers(workers)
+            self._compression_level()
             self.persist()
         except Exception as exc:
-            messagebox.showerror('转换目录', str(exc), parent=self)
+            messagebox.showerror('转换设置', str(exc), parent=self)
             return
         self.cancel.clear()
         self._stop_clock()
@@ -547,7 +577,7 @@ class OptimizerPage(ttk.Frame):
             if selected_profile != (self.plan.target_rate, self.plan.cd_16bit, self.plan.aac_kbps, self.plan.aac_rate,
                                     self.plan.aac_surround, self.plan.dsd_multiplier, self.plan.preserve_structure):
                 raise ValueError('输出档位已变化，请重新预览。')
-            workers, level = self.workers.get(), self.compression.get()
+            workers, level = self.workers.get(), self._compression_level()
             optimizer = Optimizer(self.tools, self.cancel, self._emit, workers, level,
                                   self.anticlip.get(), self.notice_db.get(), self.red_db.get(), pause=self.pause_event)
         except Exception as exc:

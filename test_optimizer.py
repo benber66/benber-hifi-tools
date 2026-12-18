@@ -1153,6 +1153,43 @@ def run(report: Path):
                 finally:
                     app.destroy()
 
+        def test_gui_compression_level_validation_and_recovery(self):
+            import hifi_app as gui
+            for saved, expected in [(48, 12), (12, 12), (0, 0), (-1, 12), ('12', 12), (True, 12), (None, 12)]:
+                with patch('hifi_app.load_settings',
+                           return_value={'optimizer_compression': saved,
+                                         'optimizer_encoding_profile': 'cd16-level12-v1'}):
+                    app = gui.Application(); app.withdraw()
+                try:
+                    self.assertEqual(app.optimizer.compression.get(), expected)
+                finally:
+                    app.destroy()
+            with patch('hifi_app.load_settings', return_value={'optimizer_compression': 12}):
+                app = gui.Application(); app.withdraw()
+            try:
+                page = app.optimizer
+                page.source.set(str(self.source))
+                page.output.set(str(self.output))
+                page.compression.set(48)
+                with patch('hifi_app.messagebox.showerror') as err, patch.object(app, '_persist') as persist:
+                    page.preview()
+                    self.assertFalse(persist.called)
+                    self.assertFalse(page.busy)
+                    self.assertTrue(err.called)
+                    self.assertIn('压缩级别', err.call_args[0][1])
+                page._clamp_compression()
+                self.assertEqual(page.compression.get(), 12)
+                self.assertEqual(page._compression_level(), 12)
+                page.compression.set(99)
+                with patch.object(app, '_persist'):
+                    page.persist()
+                self.assertEqual(app.settings['optimizer_compression'], 12)
+                self.assertEqual(page.compression.get(), 12)
+                with self.assertRaisesRegex(ValueError, '压缩级别'):
+                    Optimizer(tools, compression=48)
+            finally:
+                app.destroy()
+
         def test_selected_targets_copy_convert_and_do_not_reuse_other_target(self):
             for rate in (48000,88200,96000,192000):
                 synthesize(self.source/f'{rate}.flac',rate=rate,seconds=.1,tags=True)

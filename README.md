@@ -4,7 +4,7 @@ Windows 桌面音频批量转换工具，提供中文界面、多个输入文件
 
 Windows desktop batch converter for FLAC, AAC-LC and DSD. Free to download, build and run. Contributions are welcome via Issues and Pull Requests. See [usage terms](COPYRIGHT.md).
 
-> **版本说明**：本页功能描述对应**当前源码**（见 `VERSION`，当前为 **1.5.9**）。下方“直接下载”的预编译包是固定的 **1.1.0** 快照，功能以该版本为准，不包含后续源码新增的内容。
+> **版本说明**：本页功能描述对应**当前源码**（见 `VERSION`，当前为 **1.5.10**）。下方“直接下载”的预编译包是固定的 **1.1.0** 快照，功能以该版本为准，不包含后续源码新增的内容。
 
 ## 直接下载（推荐）
 

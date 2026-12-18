@@ -154,6 +154,11 @@ def validate_workers(workers):
         raise ValueError('并行任务数必须为正整数。')
 
 
+def validate_compression(compression):
+    if type(compression) is not int or not 0 <= compression <= 12:
+        raise ValueError('FLAC 压缩级别必须为 0～12 的整数。')
+
+
 def aac_coder(kbps):
     """All AAC tiers use FFmpeg 9.1's NMR coder with ABR rate control.
 
@@ -1300,8 +1305,7 @@ class Optimizer:
     def __init__(self, tools, cancel=None, emit=lambda *a: None, workers=DEFAULT_WORKERS, compression=DEFAULT_COMPRESSION,
                  auto_anticlip=True, notice_db=.5, red_db=1., pause=None):
         validate_workers(workers)
-        if type(compression) is not int or not 0 <= compression <= 12:
-            raise ValueError('压缩级别必须为0～12。')
+        validate_compression(compression)
         self.tools, self.cancel, self.emit = tools, cancel or threading.Event(), emit
         self.workers, self.compression = workers, compression
         self.pause = pause if pause is not None else threading.Event()
