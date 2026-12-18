@@ -70,7 +70,7 @@ class SourcePicker(tk.Toplevel):
         footer.grid(row=6, column=0, sticky='ew', padx=14, pady=12)
         ttk.Button(footer, text='确定', command=self.accept).pack(side='right')
         ttk.Button(footer, text='取消', command=self.destroy).pack(side='right', padx=8)
-        note = '选择单个文件或文件夹作为音频源。' if single else '多个源合并到同一层，歌曲重名时自动编号。'
+        note = '选择单个文件或文件夹作为音频源。' if single else '多个源默认合并到同一层，歌曲重名时自动编号；全选文件夹时可勾选“保留文件结构”。'
         ttk.Label(footer, text=note).pack(side='left')
         self.bind('<Escape>', lambda _: self.destroy())
         self.add(paths)
@@ -194,6 +194,7 @@ class OptimizerPage(ttk.Frame):
             if s.get('optimizer_dsd_multiplier') == m:
                 self.target.set(label)
         self.policy_text = tk.StringVar()
+        self.preserve_structure = tk.BooleanVar(value=bool(s.get('optimizer_preserve_structure', False)))
         self.anticlip = tk.BooleanVar(value=s.get('optimizer_anticlip', True))
         self.notice_db = tk.DoubleVar(value=s.get('optimizer_notice_db', .5))
         self.red_db = tk.DoubleVar(value=s.get('optimizer_red_db', 1.))
@@ -234,6 +235,10 @@ class OptimizerPage(ttk.Frame):
                 self.multi_button.grid(row=row, column=3, padx=(6, 0))
                 self.controls.append(self.multi_button)
             self.controls.extend([entry, button])
+        self.preserve_check = ttk.Checkbutton(self, text='保留文件结构', variable=self.preserve_structure)
+        self.preserve_check.grid(row=3, column=3, padx=(6, 0))
+        self.preserve_check.grid_remove()
+        self.controls.append(self.preserve_check)
         settings_frame = ttk.Frame(self)
         settings_frame.grid(row=5, column=0, columnspan=4, sticky='ew', pady=(8, 6))
         options = ttk.Frame(settings_frame)
@@ -321,8 +326,10 @@ class OptimizerPage(ttk.Frame):
         self.source.trace_add('write', self._source_changed)
         for var in (self.output, self.tool_dir):
             var.trace_add('write', lambda *args: self._invalidate())
+        self.preserve_structure.trace_add('write', lambda *args: self._invalidate())
         self.target.trace_add('write', lambda *args: self._target_changed())
         self._target_changed()
+        self._update_preserve_visibility()
         self.after(80, self._poll)
 
     def _target_rate(self):
@@ -369,7 +376,26 @@ class OptimizerPage(ttk.Frame):
     def _paths(self):
         return [Path(p.strip()) for p in self.source.get().split('|') if p.strip()]
 
+    def _can_preserve_structure(self):
+        paths = self._paths()
+        if len(paths) < 2:
+            return False
+        try:
+            return all(path.is_dir() for path in paths)
+        except OSError:
+            return False
+
+    def _preserve_active(self):
+        return bool(self.preserve_structure.get()) and self._can_preserve_structure()
+
+    def _update_preserve_visibility(self):
+        if self._can_preserve_structure():
+            self.preserve_check.grid()
+        else:
+            self.preserve_check.grid_remove()
+
     def _source_changed(self, *_):
+        self._update_preserve_visibility()
         self._invalidate()
 
     def _pick_sources(self):
@@ -377,7 +403,7 @@ class OptimizerPage(ttk.Frame):
         self.wait_window(dialog)
         if dialog.result:
             self.source.set(' | '.join(map(str, dialog.result)))
-            self.status.set(f'已选择 {len(dialog.result)} 个音频源（文件或文件夹）。多源时合并输出，重名自动编号。请重新扫描。')
+            self.status.set(f'已选择 {len(dialog.result)} 个音频源（文件或文件夹）。全选文件夹时可勾选“保留文件结构”；未勾选时合并输出，重名自动编号。请重新扫描。')
 
     def _choose(self, var):
         if var is self.source:
@@ -408,6 +434,7 @@ class OptimizerPage(ttk.Frame):
                                  optimizer_aac_rate=self._aac_rate(),
                                  optimizer_dsd_multiplier=self._dsd_multiplier(),
                                  optimizer_aac_surround=False,
+                                 optimizer_preserve_structure=self.preserve_structure.get(),
                                  optimizer_notice_db=self.notice_db.get(), optimizer_red_db=self.red_db.get())
         self.app._persist()
 
@@ -491,12 +518,14 @@ class OptimizerPage(ttk.Frame):
         aac_kbps = self._aac_kbps()
         aac_rate = self._aac_rate()
         dsd_multiplier = self._dsd_multiplier()
+        preserve_structure = self._preserve_active()
 
         def worker():
             try:
                 tools = Toolchain.discover(tool_dir, self.cancel)
                 plan = scan(source, output, tools, self.cancel, self._emit, None, target_rate, cd_16bit,
-                            workers=workers, aac_kbps=aac_kbps, dsd_multiplier=dsd_multiplier, aac_rate=aac_rate)
+                            workers=workers, aac_kbps=aac_kbps, dsd_multiplier=dsd_multiplier, aac_rate=aac_rate,
+                            preserve_structure=preserve_structure)
                 try:
                     save_settings(self.app.app_dir / 'reports' / '音频转换预览.json', asdict(plan))
                 except OSError:
@@ -513,8 +542,10 @@ class OptimizerPage(ttk.Frame):
             source, output = self._validate()
             if (tuple(map(str, source)), str(output)) != (self.plan.sources, self.plan.output):
                 raise ValueError('路径已变化，请重新预览。')
-            selected_profile = (self._target_rate(), self._cd_16bit(), self._aac_kbps(), self._aac_rate(), False, self._dsd_multiplier())
-            if selected_profile != (self.plan.target_rate, self.plan.cd_16bit, self.plan.aac_kbps, self.plan.aac_rate, self.plan.aac_surround, self.plan.dsd_multiplier):
+            selected_profile = (self._target_rate(), self._cd_16bit(), self._aac_kbps(), self._aac_rate(), False,
+                                self._dsd_multiplier(), self._preserve_active())
+            if selected_profile != (self.plan.target_rate, self.plan.cd_16bit, self.plan.aac_kbps, self.plan.aac_rate,
+                                    self.plan.aac_surround, self.plan.dsd_multiplier, self.plan.preserve_structure):
                 raise ValueError('输出档位已变化，请重新预览。')
             workers, level = self.workers.get(), self.compression.get()
             optimizer = Optimizer(self.tools, self.cancel, self._emit, workers, level,
@@ -664,7 +695,7 @@ class OptimizerPage(ttk.Frame):
                     dsds = sum(j.kind in ('dsf','dff') for j in self.plan.jobs)
                     self.stats.set(f'DSD {dsds} · FLAC {flacs} · Ogg {oggs} · 待复制 {summary.get("复制", 0)} · 待转换 {summary.get("转换", 0)} · 跳过 {summary.get("跳过", 0)} · 冲突 {summary.get("冲突", 0)} · 失败 {summary.get("失败", 0)}')
                     categories = '；'.join(f'{k}：{v["count"]}首 / {v["bytes"]/1e9:.2f} GB' for k, v in self.plan.categories.items())
-                    self.status.set(f'{self.plan.profile()} · {len(self.plan.sources)} 个音频源 · 计划输出到：{self.plan.output}\n{categories}\n{self.tools.version}。确认上表动作后点击“开始转换”；已有文件不会覆盖。')
+                    self.status.set(f'{self.plan.profile()} · {len(self.plan.sources)} 个音频源' + (' · 保留文件结构' if self.plan.preserve_structure else '') + f' · 计划输出到：{self.plan.output}\n{categories}\n{self.tools.version}。确认上表动作后点击“开始转换”；已有文件不会覆盖。')
                     self.active.set('')
                     self._set_busy(False)
                 elif kind == 'started':

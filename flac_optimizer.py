@@ -390,6 +390,7 @@ class Plan:
     aac_rate: int = 48000
     sources: tuple[str, ...] = ()
     merged: bool = False
+    preserve_structure: bool = False
 
     def profile(self):
         if self.dsd_multiplier:
@@ -685,7 +686,7 @@ def _pcm_stats(path: Path, cancel, *, details=False, tools=None):
 
 def scan(source: Path | tuple | list, output: Path, tools: Toolchain, cancel, emit=lambda *a: None, selected=None,
          target_rate=DEFAULT_TARGET_RATE, cd_16bit=True, *, workers=DEFAULT_WORKERS, aac_kbps=0,
-         aac_surround=False, dsd_multiplier=0, aac_rate=48000) -> Plan:
+         aac_surround=False, dsd_multiplier=0, aac_rate=48000, preserve_structure=False) -> Plan:
     if type(dsd_multiplier) is not int or dsd_multiplier not in (0, 64, 128) or (dsd_multiplier and aac_kbps):
         raise ValueError('请选择单一输出档位，DSD 仅支持 64 或 128。')
     validate_workers(workers)
@@ -701,6 +702,16 @@ def scan(source: Path | tuple | list, output: Path, tools: Toolchain, cancel, em
     target_bit_depth(16, target_rate, cd_16bit)
     cd_16bit = target_rate == 44100 and cd_16bit
     roots, output = validate_sources(source, output)
+    preserve_structure = bool(preserve_structure)
+    if preserve_structure and (len(roots) < 2 or any(not root.is_dir() for root in roots)):
+        raise ValueError('保留文件结构仅适用于多选的文件夹音频源。')
+    source_names = {}
+    for item in (source if isinstance(source, (list, tuple)) else [source]):
+        path = Path(item)
+        try:
+            source_names.setdefault(canonical(path), Path(os.path.abspath(str(path))).name)
+        except OSError:
+            pass
     walk_roots, file_map = _lift_file_roots(roots)
     source = walk_roots[0]
     merged = len(walk_roots) > 1
@@ -712,6 +723,7 @@ def scan(source: Path | tuple | list, output: Path, tools: Toolchain, cancel, em
                 aac_surround, dsd_multiplier, aac_rate)
     plan.sources = tuple(map(str, roots))
     plan.merged = merged
+    plan.preserve_structure = preserve_structure
     extensions = ('.flac', '.dsf', '.dff') + (('.ogg',) if aac_kbps or dsd_multiplier else ())
 
     def unreadable_directory(exc):
@@ -779,42 +791,71 @@ def scan(source: Path | tuple | list, output: Path, tools: Toolchain, cancel, em
         trees = [p for p in walk_roots if not any(parent in walk_roots for parent in p.parents)]
         items = [pair for root in trees for pair in candidates(root)]
         items.sort(key=lambda pair: str(pair[0]).casefold())
-        reserved = {p.stem.casefold() for p, _ in items}
+        prefixes = {}
+        if preserve_structure:
+            # Each selected folder becomes a unique top-level subdirectory of
+            # the output; its internal layout is mirrored below that folder.
+            taken = set()
+            for root in trees:
+                base = source_names.get(canonical(root)) or root.name or root.drive.rstrip(':\\/') or '音频源'
+                name, n = base, 1
+                while name.casefold() in taken:
+                    n += 1
+                    name = f'{base} ({n})'
+                taken.add(name.casefold())
+                prefixes[canonical(root)] = name
+
+        def target_folder(path, job):
+            if not preserve_structure:
+                return ''
+            root = Path(job.source_root)
+            parent = path.parent.relative_to(root)
+            return os.path.join(prefixes[canonical(root)], *parent.parts)
+
+        reserved = {}
+        for path, job in items:
+            reserved.setdefault(target_folder(path, job).casefold(), set()).add(path.stem.casefold())
         used, audio_stems = set(), {}
         for path, job in items:
             check_cancel(cancel)
             if job.kind == 'sidecar':
                 continue
+            folder = target_folder(path, job)
+            key = folder.casefold()
+            reserved_stems = reserved.get(key, set())
             stem = path.stem
             n = 1
-            while stem.casefold() in used:
+            while (key, stem.casefold()) in used:
                 check_cancel(cancel)
                 n += 1
                 stem = f'{path.stem} ({n})'
-                while stem.casefold() in reserved:
+                while stem.casefold() in reserved_stems:
                     n += 1
                     stem = f'{path.stem} ({n})'
-            used.add(stem.casefold())
-            audio_stems.setdefault((path.parent, path.stem.casefold()), []).append(stem)
-            job.destination = output_relative(stem + path.suffix, job.kind, aac_kbps, dsd_multiplier)
+            used.add((key, stem.casefold()))
+            audio_stems.setdefault((path.parent, path.stem.casefold()), []).append((folder, stem))
+            relative = output_relative(stem + path.suffix, job.kind, aac_kbps, dsd_multiplier)
+            job.destination = os.path.join(folder, relative) if folder else relative
         sidecars = set()
         for path, job in items:
             check_cancel(cancel)
             if job.kind == 'sidecar':
+                folder = target_folder(path, job)
+                key = folder.casefold()
                 name = path.name
                 if path.suffix.lower() == '.lrc':
                     matches = audio_stems.get((path.parent, path.stem.casefold()), [])
                     if len(matches) != 1:
                         job.action, job.detail = '冲突', '歌词对应多个同名音频，无法确定归属。'
                     else:
-                        name = matches[0] + path.suffix
+                        name = matches[0][1] + path.suffix
                 else:
                     n = 1
-                    while name.casefold() in sidecars:
+                    while (key, name.casefold()) in sidecars:
                         n += 1
                         name = f'{path.stem} ({n}){path.suffix}'
-                sidecars.add(name.casefold())
-                job.destination = name
+                sidecars.add((key, name.casefold()))
+                job.destination = os.path.join(folder, name) if folder else name
             yield path, job
 
     def inspect(path, job):
@@ -1615,6 +1656,7 @@ def summarize(plan, results, cancelled):
                     size_warnings.append(str(exc))
     warnings = [r for r in results if r.status in ('已转换', '成功但有警告', '跳过') and r.warning_level]
     return {'source': plan.source, 'sources': list(plan.sources or (plan.source,)), 'merged': plan.merged,
+            'preserve_structure': plan.preserve_structure,
             'destinations': {j.relative: j.destination for j in plan.jobs if j.destination} if plan.merged else {},
             'output': plan.output, 'policy': plan.policy(), 'target_rate': plan.target_rate,
             'cd_16bit': plan.cd_16bit, 'aac_kbps': plan.aac_kbps, 'aac_surround': plan.aac_surround,

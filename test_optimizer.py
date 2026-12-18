@@ -1273,6 +1273,58 @@ def run(report: Path):
             Optimizer(tools).run(again)
             self.assertEqual((self.output/'歌曲.flac').read_bytes(),b'unchanged')
 
+        def test_multi_folder_preserve_structure(self):
+            a, b = self.root/'A源', self.root/'B源'
+            nested = a/'子目录'
+            nested.mkdir(parents=True)
+            b.mkdir()
+            for folder, duration, lyric, cover in ((nested,.2,'A词','A图'.encode()),(b,.3,'B词','B图'.encode()),(a,.15,'A根词','A根图'.encode())):
+                synthesize(folder/'歌曲.flac',seconds=duration,rate=44100,bits=16)
+                (folder/'歌曲.lrc').write_text(lyric)
+                (folder/'cover.jpg').write_bytes(cover)
+            synthesize(nested/'另一首.flac',seconds=.1,rate=44100,bits=16)
+            out = self.output
+            plan = scan([a,b],out,tools,self.cancel,preserve_structure=True)
+            self.assertTrue(plan.merged)
+            self.assertTrue(plan.preserve_structure)
+            self.assertEqual({Path(j.destination) for j in plan.jobs}, {
+                Path('A源/子目录/歌曲.flac'), Path('A源/子目录/歌曲.lrc'), Path('A源/子目录/cover.jpg'),
+                Path('A源/子目录/另一首.flac'),
+                Path('A源/歌曲.flac'), Path('A源/歌曲.lrc'), Path('A源/cover.jpg'),
+                Path('B源/歌曲.flac'), Path('B源/歌曲.lrc'), Path('B源/cover.jpg'),
+            })
+            self.assertEqual({j.destination.split(os.sep)[0] for j in plan.jobs}, {'A源','B源'})
+            result = Optimizer(tools, workers=4).run(plan)
+            self.assertEqual(result['counts'], {'已复制':10}, result['failed_files'])
+            self.assertEqual((out/'A源'/'子目录'/'歌曲.lrc').read_text(), 'A词')
+            self.assertEqual((out/'A源'/'歌曲.lrc').read_text(), 'A根词')
+            self.assertEqual((out/'B源'/'歌曲.lrc').read_text(), 'B词')
+            self.assertEqual((out/'A源'/'子目录'/'歌曲.flac').read_bytes(), (nested/'歌曲.flac').read_bytes())
+            self.assertFalse(any(p.is_file() and not p.name.startswith('.') for p in out.iterdir()))
+            self.assertEqual(scan([a,b],out,tools,self.cancel,preserve_structure=True).summary(), {'跳过':10})
+            # 同名根目录来自不同父目录时，顶层目录自动编号
+            c1, c2 = self.root/'x'/'同名', self.root/'y'/'同名'
+            c1.mkdir(parents=True)
+            c2.mkdir(parents=True)
+            synthesize(c1/'歌.flac',seconds=.1,rate=44100,bits=16)
+            synthesize(c2/'歌.flac',seconds=.1,rate=44100,bits=16)
+            dup_out = self.root/'dup输出'
+            dup = scan([c2,c1],dup_out,tools,self.cancel,preserve_structure=True)
+            self.assertEqual({Path(j.destination) for j in dup.jobs},
+                             {Path('同名/歌.flac'), Path('同名 (2)/歌.flac')})
+            self.assertEqual(Optimizer(tools).run(dup)['counts'], {'已复制':2})
+            # AAC 档位同样镜像目录并把扩展名改为 .m4a
+            aac = scan([a,b], self.root/'aac结构', tools, self.cancel, aac_kbps=128, preserve_structure=True)
+            self.assertIn(Path('A源/子目录/另一首.m4a'),
+                          {Path(j.destination) for j in aac.jobs if j.kind == 'flac'})
+            # 单个文件夹或含文件的多源不能开启保留文件结构
+            song = self.source/'单.flac'
+            synthesize(song,seconds=.1,rate=44100,bits=16)
+            with self.assertRaises(ValueError):
+                scan(a, self.root/'bad1', tools, self.cancel, preserve_structure=True)
+            with self.assertRaises(ValueError):
+                scan([song,b], self.root/'bad2', tools, self.cancel, preserve_structure=True)
+
         def test_single_file_source_with_sidecars(self):
             song=synthesize(self.source/'独曲.flac',seconds=.2,rate=44100,bits=16)
             (self.source/'独曲.lrc').write_text('词')
@@ -1370,6 +1422,61 @@ def run(report: Path):
                         picker_cls.return_value.result=[other]
                         page._choose(page.source)
                     self.assertEqual(page._paths(),[other])
+            finally:
+                app.destroy()
+
+        def test_preserve_structure_checkbox_gui(self):
+            import hifi_app as gui
+            app=gui.Application()
+            app.withdraw()
+            a, b = self.root/'目录甲', self.root/'目录乙'
+            (a/'子').mkdir(parents=True)
+            b.mkdir()
+            synthesize(a/'子'/'曲.flac',seconds=.2,rate=44100,bits=16)
+            song = synthesize(b/'曲.flac',seconds=.2,rate=44100,bits=16)
+            try:
+                page=app.optimizer
+                page.target.set('96 kHz · 保留位深')
+                page.tool_dir.set(str(Path(tools.ffmpeg).parent))
+                page.output.set(str(self.output))
+                page.source.set(str(a))
+                self.assertFalse(bool(page.preserve_check.grid_info()))
+                page.source.set(f'{song} | {b}')
+                self.assertFalse(bool(page.preserve_check.grid_info()))
+                page.source.set(f'{a} | {b}')
+                self.assertTrue(bool(page.preserve_check.grid_info()))
+                self.assertTrue(page._can_preserve_structure())
+                page.preserve_structure.set(True)
+                self.assertTrue(page._preserve_active())
+                with patch.object(app,'_persist'):
+                    page.preview()
+                    for action in ('scan','run'):
+                        end=time.monotonic()+30
+                        while page.busy and time.monotonic()<end:
+                            app.update()
+                            time.sleep(.01)
+                        self.assertFalse(page.busy,page.status.get())
+                        if action=='scan':
+                            self.assertTrue(page.plan.preserve_structure)
+                            self.assertEqual({Path(j.destination) for j in page.plan.jobs},
+                                             {Path('目录甲/子/曲.flac'),Path('目录乙/曲.flac')})
+                            page.preserve_structure.set(False)
+                            self.assertIsNone(page.plan)
+                            page.preserve_structure.set(True)
+                            page.preview()
+                            end=time.monotonic()+30
+                            while page.busy and time.monotonic()<end:
+                                app.update();time.sleep(.01)
+                            self.assertFalse(page.busy,page.status.get())
+                            page.start()
+                    self.assertEqual(page.summary['counts'],{'已复制':2})
+                    self.assertTrue((self.output/'目录甲'/'子'/'曲.flac').is_file())
+                    self.assertTrue((self.output/'目录乙'/'曲.flac').is_file())
+                    self.assertFalse(any(p.is_file() and not p.name.startswith('.') for p in self.output.iterdir()))
+                    self.assertEqual(app.settings['optimizer_preserve_structure'],True)
+                    page.source.set(str(a))
+                    self.assertFalse(bool(page.preserve_check.grid_info()))
+                    self.assertFalse(page._preserve_active())
             finally:
                 app.destroy()
 
