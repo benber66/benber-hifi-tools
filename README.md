@@ -4,7 +4,7 @@ Windows 桌面音频批量转换工具，提供中文界面、多个输入文件
 
 Windows desktop batch converter for FLAC, AAC-LC and DSD. Free to download, build and run. Contributions are welcome via Issues and Pull Requests. See [usage terms](COPYRIGHT.md).
 
-> **版本说明**：本页功能描述对应**当前源码**（见 `VERSION`，当前为 **1.5.3**）。下方“直接下载”的预编译包是固定的 **1.1.0** 快照，功能以该版本为准，不包含后续源码新增的内容。
+> **版本说明**：本页功能描述对应**当前源码**（见 `VERSION`，当前为 **1.5.5**）。下方“直接下载”的预编译包是固定的 **1.1.0** 快照，功能以该版本为准，不包含后续源码新增的内容。
 
 ## 直接下载（推荐）
 
@@ -30,7 +30,7 @@ Windows desktop batch converter for FLAC, AAC-LC and DSD. Free to download, buil
 | --- | --- | --- |
 | 保留原有位深，限制采样率 | FLAC，96 / 48 / 44.1 kHz | FLAC 不超过上限时直接复制，高于上限时用 SoXR 重采样。DSD 转为 24 bit PCM |
 | 播放设备要求最高 16 bit | FLAC，最高 44.1 kHz / 16 bit | 按需降低采样率和位深，降低位深时使用 TPDF 抖动 |
-| 电视盒子或移动设备 | M4A，AAC-LC 128 / 256 / 320 kbps，均提供 48 kHz（默认）与 44.1 kHz（当前源码；1.1.0 包仅 128 / 256 kbps、44.1 kHz） | 双声道有损压缩。全档使用 FFmpeg 9.1 的 NMR 编码器（`-aac_nmr_speed 0`）+ ABR 码率控制 |
+| 电视盒子或移动设备 | M4A，AAC-LC 128 / 256 / 320 kbps（固定 48 kHz）（当前源码；1.1.0 包仅 128 / 256 kbps、44.1 kHz） | 双声道有损压缩。全档使用 FFmpeg 9.1 的 NMR 编码器（`-aac_nmr_speed 0`）+ ABR 码率控制 |
 | 支持 DSF 的播放器 | DSF，DSD64 / DSD128 | 同档 DSF 直接复制，同档未压缩 DFF 重封装，降档转换；低档源遇更高档输出标记为冲突，不做升档 |
 
 支持 FLAC 和双声道未压缩 DSD 音源（DSF / DFF，DSD64、128、256）。Ogg Vorbis / Opus 可用于 AAC 和 DSD 输出。DSD128 双声道每分钟约 85 MB，转换不会恢复源文件已丢失的信息。建议先试转一首，在目标设备上确认兼容性和音量。
@@ -39,7 +39,7 @@ Windows desktop batch converter for FLAC, AAC-LC and DSD. Free to download, buil
 
 1. 选择音频源：点“选择…”单选一个文件或文件夹，或点“多选…”混合勾选多个文件和文件夹（Ctrl / Shift 多选），可切换位置继续添加。
 2. 选择独立的输出目录。单个源保留子目录层级，多个源合并到一个目录，重名曲目会加上编号。不同档位建议分开存放。
-3. 选择档位，点击“扫描 / 预览”，核对复制、转换、跳过及冲突的数量。更改档位后需要重新预览。AAC 三个码率均提供 48 kHz（默认）与 44.1 kHz 两个选项，可按设备兼容性自行选择；源多为 192 kHz 等高解析文件时优先用 48 kHz（192 → 48 为整数倍降采样）。
+3. 选择档位，点击“扫描 / 预览”，核对复制、转换、跳过及冲突的数量。更改档位后需要重新预览。AAC 档位提供 128 / 256 / 320 kbps 三个选项，全部固定按 48 kHz 输出（192 kHz 等高解析源为整数倍降采样）。
 4. 点击“开始优化”。DSD 默认 8 个并行任务，其他档位默认 16 个。磁盘繁忙时可调低。暂停后、点击“继续”之前可以重新选择并行任务数，继续时按新数量处理剩余文件。取消后已完成的文件保留。
 5. 检查失败清单和警告。保留输出目录的 `.flac-optimizer-index.json`，下次可识别已完成且匹配的文件。遇到冲突先核对已有文件，避免误删。
 

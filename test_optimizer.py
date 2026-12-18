@@ -1037,11 +1037,10 @@ def run(report: Path):
                 try:
                     page=app.optimizer
                     self.assertEqual(page._cd_16bit(),expected)
-                    self.assertEqual(tuple(page.target_selector['values'])[-6:],
-                                     ('电视盒子 AAC-LC · 128 kbps · 48 kHz', '电视盒子 AAC-LC · 128 kbps · 44.1 kHz',
-                                      '电视盒子 AAC-LC · 256 kbps · 48 kHz', '电视盒子 AAC-LC · 256 kbps · 44.1 kHz',
-                                      '电视盒子 AAC-LC · 320 kbps · 48 kHz', '电视盒子 AAC-LC · 320 kbps · 44.1 kHz'))
-                    self.assertEqual(len(page.target_selector['values']), 12)
+                    self.assertEqual(tuple(page.target_selector['values'])[-3:],
+                                     ('电视盒子 AAC-LC · 128 kbps', '电视盒子 AAC-LC · 256 kbps',
+                                      '电视盒子 AAC-LC · 320 kbps'))
+                    self.assertEqual(len(page.target_selector['values']), 9)
                     for label, expected_m in zip(page.target_selector['values'][4:6], (64, 128)):
                         page.target.set(label)
                         self.assertEqual(page._dsd_multiplier(), expected_m)
@@ -1060,55 +1059,48 @@ def run(report: Path):
                     self.assertEqual(page._target_rate(),44100)
                     self.assertTrue(page._cd_16bit())
                     page.plan = object()
-                    page.target.set('电视盒子 AAC-LC · 128 kbps · 44.1 kHz')
+                    page.target.set('电视盒子 AAC-LC · 128 kbps')
                     self.assertIsNone(page.plan)
                     self.assertEqual(str(page.quality_button['state']), 'disabled')
+                    self.assertEqual(page._aac_rate(), 48000)
                     with patch.object(app, '_persist'):
                         page.persist()
                     self.assertEqual(app.settings['optimizer_aac_kbps'], 128)
-                    self.assertEqual(app.settings['optimizer_aac_rate'], 44100)
-                    self.assertEqual(app.settings['optimizer_aac_rate_profile'], 'v2')
+                    self.assertEqual(app.settings['optimizer_aac_rate'], 48000)
                     self.assertFalse(app.settings['optimizer_aac_surround'])
                     page.plan = object()
-                    page.target.set('电视盒子 AAC-LC · 256 kbps · 44.1 kHz')
+                    page.target.set('电视盒子 AAC-LC · 256 kbps')
                     self.assertIsNone(page.plan)
                     with patch.object(app, '_persist'):
                         page.persist()
                     self.assertEqual(app.settings['optimizer_aac_kbps'], 256)
-                    self.assertEqual(app.settings['optimizer_aac_rate'], 44100)
-                    self.assertEqual(app.settings['optimizer_aac_rate_profile'], 'v2')
+                    self.assertEqual(app.settings['optimizer_aac_rate'], 48000)
                     self.assertFalse(app.settings['optimizer_aac_surround'])
                     page.plan = object()
-                    page.target.set('电视盒子 AAC-LC · 320 kbps · 48 kHz')
+                    page.target.set('电视盒子 AAC-LC · 320 kbps')
                     self.assertIsNone(page.plan)
                     with patch.object(app, '_persist'):
                         page.persist()
                     self.assertEqual(app.settings['optimizer_aac_kbps'], 320)
                     self.assertEqual(app.settings['optimizer_aac_rate'], 48000)
-                    self.assertEqual(app.settings['optimizer_aac_rate_profile'], 'v2')
                     self.assertFalse(app.settings['optimizer_aac_surround'])
                 finally:app.destroy()
-            for rate, surround, saved_rate, profile, expected_aac, expected_rate in [
-                    (192, False, None, None, 128, 48000), (128, True, None, None, 128, 48000),
-                    (128, False, None, None, 128, 48000), (128, False, 48000, None, 128, 48000),
-                    (128, False, 44100, None, 128, 48000),
-                    (256, True, None, None, 128, 48000), (256, False, None, None, 256, 48000),
-                    (256, False, 48000, None, 256, 48000), (256, False, 44100, None, 256, 48000),
-                    (320, True, None, None, 128, 48000),
-                    (320, False, None, None, 320, 48000), (320, False, 48000, None, 320, 48000),
-                    (320, False, 44100, None, 320, 44100), (320, False, 32000, None, 320, 48000),
-                    (128, False, 44100, 'v2', 128, 44100), (256, False, 44100, 'v2', 256, 44100)]:
+            for rate, surround, saved_rate, expected_aac in [
+                    (192, False, None, 128), (128, True, None, 128),
+                    (128, False, None, 128), (128, False, 48000, 128), (128, False, 44100, 128),
+                    (256, True, None, 128), (256, False, None, 256),
+                    (256, False, 48000, 256), (256, False, 44100, 256),
+                    (320, True, None, 128), (320, False, None, 320),
+                    (320, False, 48000, 320), (320, False, 44100, 320), (320, False, 32000, 320)]:
                 saved = {'optimizer_aac_kbps': rate, 'optimizer_aac_surround': surround}
                 if saved_rate is not None:
                     saved['optimizer_aac_rate'] = saved_rate
-                if profile is not None:
-                    saved['optimizer_aac_rate_profile'] = profile
                 with patch('hifi_app.load_settings', return_value=saved):
                     app = gui.Application()
                     app.withdraw()
                 try:
                     self.assertEqual(app.optimizer._aac_kbps(), expected_aac)
-                    self.assertEqual(app.optimizer._aac_rate(), expected_rate)
+                    self.assertEqual(app.optimizer._aac_rate(), 48000)
                 finally:
                     app.destroy()
 
