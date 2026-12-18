@@ -239,12 +239,12 @@ def run(report: Path):
             from flac_optimizer import _probe_stream
             synthesize(self.source / '歌.flac', rate=96000, bits=24, seconds=.6, tags=True)
             policies = {
-                (128, 48000): 'aac-lc-48000-stereo-128-nmr-abr-v2',
-                (128, 44100): 'aac-lc-44100-stereo-128-nmr-abr-v2',
-                (256, 48000): 'aac-lc-48000-stereo-256-nmr-abr-v2',
-                (256, 44100): 'aac-lc-44100-stereo-256-nmr-abr-v2',
-                (320, 48000): 'aac-lc-48000-stereo-320-nmr-abr-v2',
-                (320, 44100): 'aac-lc-44100-stereo-320-nmr-abr-v2',
+                (128, 48000): 'aac-lc-48000-stereo-128-nmr-abr-v3',
+                (128, 44100): 'aac-lc-44100-stereo-128-nmr-abr-v3',
+                (256, 48000): 'aac-lc-48000-stereo-256-nmr-abr-v3',
+                (256, 44100): 'aac-lc-44100-stereo-256-nmr-abr-v3',
+                (320, 48000): 'aac-lc-48000-stereo-320-nmr-abr-v3',
+                (320, 44100): 'aac-lc-44100-stereo-320-nmr-abr-v3',
             }
             with self.assertRaises(ValueError):
                 scan(self.source, self.output, tools, self.cancel, aac_kbps=128, aac_rate=32000)
@@ -277,6 +277,35 @@ def run(report: Path):
                 self.assertEqual(scan(self.source, target, tools, self.cancel, aac_kbps=kbps, aac_rate=rate).summary(), {'跳过': 1})
                 other_rate = 44100 if rate == 48000 else 48000
                 self.assertEqual(scan(self.source, target, tools, self.cancel, aac_kbps=kbps, aac_rate=other_rate).summary(), {'冲突': 1})
+
+        def test_aac_anticlip_measures_resampled_peak_and_attenuates(self):
+            import numpy as np
+            import soundfile as sf
+            from flac_optimizer import _run as run_cmd
+            hz = 192000
+            rng = np.random.default_rng(20261218)
+            samples = rng.uniform(-1, 1, (hz, 2))
+            sf.write(self.source / '满刻度.flac', samples, hz, subtype='PCM_24')
+            plan = scan(self.source, self.output, tools, self.cancel, aac_kbps=128)
+            result = Optimizer(tools, self.cancel, workers=1).run(plan)
+            self.assertEqual(result['counts'], {'成功但有警告': 1}, result['failed_files'])
+            self.assertEqual(result['anticlip_files'], 1)
+            row = result['results'][0]
+            self.assertGreater(row['audio']['resampled_peak'], 1)
+            self.assertGreater(row['audio']['attenuation_db'], 0)
+            self.assertLess(row['audio']['gain'], 1)
+            self.assertIn('防削波', row['detail'])
+            pcm_path = self.root / 'decoded.f32'
+            run_cmd([tools.ffmpeg, '-v', 'error', '-i', str(self.output / '满刻度.m4a'),
+                     '-f', 'f32le', str(pcm_path)], self.cancel)
+            decoded = np.fromfile(pcm_path, dtype='<f4')
+            self.assertLessEqual(float(np.max(np.abs(decoded))), 1.01)
+            # Disabling anti-clipping skips measurement and attenuation.
+            off = self.root / '关闭防削波'
+            plan2 = scan(self.source, off, tools, self.cancel, aac_kbps=128)
+            result2 = Optimizer(tools, self.cancel, workers=1, auto_anticlip=False).run(plan2)
+            self.assertEqual(result2['counts'], {'已转换': 1}, result2['failed_files'])
+            self.assertEqual(result2['results'][0]['audio'], {})
 
         def test_aac_surround_layout_routing_and_stereo_isolation(self):
             import numpy as np
@@ -313,7 +342,7 @@ def run(report: Path):
                                   aac_surround=True).summary(), {'冲突': 1})
             low_output = self.root / 'aac-5.0-128'
             low = scan(self.source, low_output, tools, self.cancel, aac_kbps=128, aac_surround=True)
-            self.assertEqual(low.policy(), 'aac-lc-48000-5.0-back-128-nmr-abr-v2')
+            self.assertEqual(low.policy(), 'aac-lc-48000-5.0-back-128-nmr-abr-v3')
             self.assertEqual(Optimizer(tools, self.cancel).run(low)['counts'], {'已转换': 1})
             low_stream, _ = _probe_stream(low_output / '上混.m4a', tools, self.cancel)
             self.assertEqual(low_stream['channel_layout'], '5.0')
@@ -1062,6 +1091,7 @@ def run(report: Path):
                     page.target.set('电视盒子 AAC-LC · 128 kbps')
                     self.assertIsNone(page.plan)
                     self.assertEqual(str(page.quality_button['state']), 'disabled')
+                    self.assertEqual(str(page.anticlip_check['state']), 'normal')
                     self.assertEqual(page._aac_rate(), 48000)
                     with patch.object(app, '_persist'):
                         page.persist()

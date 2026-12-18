@@ -256,13 +256,15 @@ class OptimizerPage(ttk.Frame):
         anticlip = ttk.Checkbutton(advanced, text='自动防削波（实测峰值，必要时统一衰减）', variable=self.anticlip)
         anticlip.pack(side='left')
         self.controls.append(anticlip)
-        self.flac_controls = [level, anticlip]
+        self.level_control = level
+        self.anticlip_check = anticlip
+        self.anticlip_controls = [anticlip]
         for label, variable in [('提醒阈值 dB', self.notice_db), ('红色阈值 dB', self.red_db)]:
             ttk.Label(advanced, text=label).pack(side='left', padx=(12, 4))
             control = ttk.Spinbox(advanced, from_=0, to=100, increment=.1, textvariable=variable, width=5)
             control.pack(side='left')
             self.controls.append(control)
-            self.flac_controls.append(control)
+            self.anticlip_controls.append(control)
         progress_info = ttk.Frame(self)
         progress_info.grid(row=6, column=0, columnspan=4, sticky='ew', pady=(0, 8))
         ttk.Label(progress_info, textvariable=self.progress_text, style='Progress.TLabel').pack(anchor='w')
@@ -356,9 +358,13 @@ class OptimizerPage(ttk.Frame):
         self._profile_controls()
 
     def _profile_controls(self):
-        state = 'disabled' if self.busy or self._aac_kbps() or self._dsd_multiplier() else 'normal'
-        for widget in (*self.flac_controls, self.quality_button):
-            widget.configure(state=state)
+        flac_only = 'disabled' if self.busy or self._aac_kbps() or self._dsd_multiplier() else 'normal'
+        for widget in (self.level_control, self.quality_button):
+            widget.configure(state=flac_only)
+        # Anti-clipping applies to FLAC and AAC; DSD output is 1-bit re-modulation.
+        anticlip_state = 'disabled' if self.busy or self._dsd_multiplier() else 'normal'
+        for widget in self.anticlip_controls:
+            widget.configure(state=anticlip_state)
 
     def _paths(self):
         return [Path(p.strip()) for p in self.source.get().split('|') if p.strip()]

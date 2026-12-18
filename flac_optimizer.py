@@ -407,7 +407,7 @@ class Plan:
             return f'dsf-{self.dsd_multiplier}-sdm5-v1'
         if self.aac_kbps:
             layout = '5.0-back' if self.aac_surround else 'stereo'
-            return f'aac-lc-{self.aac_rate}-{layout}-{self.aac_kbps}-{aac_coder(self.aac_kbps)}-{AAC_RATE_CONTROL}-v2'
+            return f'aac-lc-{self.aac_rate}-{layout}-{self.aac_kbps}-{aac_coder(self.aac_kbps)}-{AAC_RATE_CONTROL}-v3'
         return POLICY
 
     def summary(self):
@@ -515,6 +515,65 @@ def _aac_tags(source, output):
     result.save()
 
 
+def _decoded_peak(path, tools, cancel):
+    """Fully decode an output file and return its floating-point peak (full scale = 1.0)."""
+    args = [tools.ffmpeg, '-hide_banner', '-v', 'error', '-xerror', '-nostdin',
+            '-threads', '1', '-i', path, '-map', '0:a:0', '-f', 'f32le', 'pipe:1']
+    check_cancel(cancel)
+    process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               creationflags=CHILD_FLAGS)
+    stop = threading.Event()
+    errors, stderr = [], bytearray()
+
+    def drain():
+        for block in iter(lambda: process.stderr.read(4096), b''):
+            stderr.extend(block)
+            del stderr[:-65536]
+
+    def watchdog():
+        start = time.monotonic()
+        while not stop.wait(.05):
+            if cancel.is_set() or time.monotonic() - start > 7200:
+                if not cancel.is_set():
+                    errors.append(TimeoutError('解码峰值测量超时。'))
+                if process.poll() is None:
+                    process.kill()
+                return
+
+    threads = [threading.Thread(target=f, daemon=True) for f in (drain, watchdog)]
+    for t in threads:
+        t.start()
+    peak = 0.
+    try:
+        while True:
+            check_cancel(cancel)
+            block = process.stdout.read(32768 * 4)
+            if not block:
+                break
+            if len(block) % 4:
+                raise ValueError('浮点PCM数据不完整。')
+            values = np.frombuffer(block, dtype='<f4')
+            if not np.isfinite(values).all():
+                raise ValueError('AAC 解码浮点PCM出现NaN或无穷大。')
+            peak = max(peak, float(np.max(np.abs(values))))
+        process.wait(timeout=3)
+        check_cancel(cancel)
+        if errors and not isinstance(errors[0], BrokenPipeError):
+            raise errors[0]
+        if process.returncode:
+            raise ValueError('AAC 解码校验失败：' + stderr.decode('utf-8', errors='replace')[-3000:])
+        return peak
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.wait()
+        stop.set()
+        for t in threads:
+            t.join()
+        process.stdout.close()
+        process.stderr.close()
+
+
 def _validate_aac(path, info, tools, cancel, surround=False, rate=48000):
     stream, container = _probe_stream(path, tools, cancel)
     channels, layout = (5, '5.0') if surround else (2, 'stereo')
@@ -524,11 +583,108 @@ def _validate_aac(path, info, tools, cancel, surround=False, rate=48000):
         raise ValueError(f'M4A 输出未通过 AAC-LC、{rate / 1000:g} kHz、{layout} 声道布局校验。')
     if abs(float(stream.get('duration') or container['duration']) - info.duration) > .15:
         raise ValueError('AAC 音频时长与源文件不一致。')
-    _run([tools.ffmpeg, '-v', 'error', '-xerror', '-i', path, '-map', '0:a:0',
-          '-f', 'null', '-'], cancel, timeout=7200)
+    return _decoded_peak(path, tools, cancel)
 
 
-def _encode_aac(source, output, job, kbps, tools, cancel, progress, surround=False, rate=48000):
+def _aac_peak(source, job, tools, cancel, rate, progress=lambda _: None, surround=False):
+    """Stream the exact SoXR/pan signal that feeds the AAC encoder and return its peak.
+
+    AAC accepts floating point; resampling a near-full-scale source can overshoot
+    1.0 (inter-sample peaks). Measuring it allows one linear attenuation before
+    encoding instead of letting decoded output clip.
+    """
+    info = job.info
+    args = [tools.ffmpeg, '-hide_banner', '-v', 'error', '-xerror', '-nostdin',
+            '-threads', '1', '-filter_threads', '1']
+    blocks = _audio_input(args, source, job, tools, cancel)
+    args += ['-map', '0:a:0', '-map_metadata', '-1']
+    filters = []
+    if info.rate != rate:
+        filters.append(soxr_filter(rate))
+    if surround:
+        if info.channels == 1:
+            filters.append('pan=5.0|FL=0.85*c0|FR=0.85*c0|FC=0.8*c0|BL=0*c0|BR=0*c0')
+        else:
+            filters.append('pan=5.0|FL=0.85*c0|FR=0.85*c1|FC=0.4*c0+0.4*c1|BL=0.35*c0-0.35*c1|BR=0.35*c1-0.35*c0')
+    if filters:
+        args += ['-af', ','.join(filters)]
+    channels = 5 if surround else 2
+    args += ['-ac', str(channels), '-c:a', 'pcm_f64le', '-threads', '1', '-f', 'f64le', 'pipe:1']
+    check_cancel(cancel)
+    process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               creationflags=CHILD_FLAGS)
+    stop = threading.Event()
+    errors, stderr = [], bytearray()
+
+    def feed():
+        try:
+            if blocks is not None:
+                for block in blocks:
+                    process.stdin.write(block)
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            try:
+                process.stdin.close()
+            except OSError:
+                pass
+
+    def drain():
+        for block in iter(lambda: process.stderr.read(4096), b''):
+            stderr.extend(block)
+            del stderr[:-65536]
+
+    def watchdog():
+        start = time.monotonic()
+        while not stop.wait(.05):
+            if cancel.is_set() or time.monotonic() - start > 7200:
+                if not cancel.is_set():
+                    errors.append(TimeoutError('AAC 峰值测量超时。'))
+                if process.poll() is None:
+                    process.kill()
+                return
+
+    threads = [threading.Thread(target=f, daemon=True) for f in (feed, drain, watchdog)]
+    for t in threads:
+        t.start()
+    frames, peak = 0, 0.
+    try:
+        while True:
+            check_cancel(cancel)
+            block = process.stdout.read(32768 * channels * 8)
+            if not block:
+                break
+            if len(block) % (8 * channels):
+                raise ValueError('浮点PCM数据不完整。')
+            values = np.frombuffer(block, dtype='<f8')
+            if not np.isfinite(values).all():
+                raise ValueError('重采样浮点PCM出现NaN或无穷大。')
+            frames += len(values) // channels
+            peak = max(peak, float(np.max(np.abs(values))))
+            progress(frames / rate)
+        process.wait(timeout=3)
+        check_cancel(cancel)
+        if errors and not isinstance(errors[0], BrokenPipeError):
+            raise errors[0]
+        if process.returncode:
+            raise ValueError('AAC 峰值测量失败：' + stderr.decode('utf-8', errors='replace')[-3000:])
+        if not frames or abs(frames / rate - info.duration) > .15:
+            raise ValueError('AAC 重采样帧数与源时长不一致。')
+        return peak
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.wait()
+        stop.set()
+        for t in threads:
+            t.join()
+        process.stdout.close()
+        process.stderr.close()
+
+
+def _encode_aac(source, output, job, kbps, tools, cancel, progress, surround=False, rate=48000, gain=1.0):
+    if not (math.isfinite(gain) and 0 < gain <= 1):
+        raise ValueError('AAC 防削波增益无效。')
     info = job.info
     args = [tools.ffmpeg, '-hide_banner', '-v', 'error', '-xerror', '-nostdin',
             '-y', '-threads', '1', '-filter_threads', '1']
@@ -537,6 +693,8 @@ def _encode_aac(source, output, job, kbps, tools, cancel, progress, surround=Fal
     filters = []
     if info.rate != rate:
         filters.append(soxr_filter(rate))
+    if gain < 1:
+        filters.append(f'volume={gain:.17g}:precision=double')
     if surround:
         if info.channels == 1:
             filters.append('pan=5.0|FL=0.85*c0|FR=0.85*c0|FC=0.8*c0|BL=0*c0|BR=0*c0')
@@ -552,7 +710,7 @@ def _encode_aac(source, output, job, kbps, tools, cancel, progress, surround=Fal
              '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', '-f', 'ipod', output]
     _run(args, cancel, timeout=7200, input_blocks=blocks, progress=progress)
     _aac_tags(source, output)
-    _validate_aac(output, info, tools, cancel, surround, rate)
+    return _validate_aac(output, info, tools, cancel, surround, rate)
 
 
 def _safe_target(root: Path, relative: str):
@@ -1217,9 +1375,38 @@ class Optimizer:
                 _encode_dsd(src, temporary, job, plan.dsd_multiplier, self.tools, self.cancel,
                             lambda seconds: self.emit('progress', (job.relative, min(.95, seconds / job.info.duration))))
             elif is_aac:
-                _encode_aac(src, temporary, job, plan.aac_kbps, self.tools, self.cancel,
-                            lambda seconds: self.emit('progress', (job.relative, min(.95, seconds / job.info.duration))),
-                            plan.aac_surround, plan.aac_rate)
+                gain, peak, audio, severity = 1.0, None, {}, ''
+                base = 0.
+                # Native 48 kHz FLAC stays within [-1, 1]; resampling and
+                # lossy/DSD sources can overshoot full scale, so measure once.
+                needs_peak = self.auto_anticlip and (job.info.rate != plan.aac_rate or job.kind != 'flac')
+                if needs_peak:
+                    base = .2
+                    peak = _aac_peak(src, job, self.tools, self.cancel, plan.aac_rate,
+                                     lambda seconds: self.emit('progress', (job.relative, min(base, base * seconds / job.info.duration))),
+                                     plan.aac_surround)
+                    gain = attenuation_gain(-peak, peak, 24)
+                attempts = 0
+                while True:
+                    attempts += 1
+                    decoded_peak = _encode_aac(src, temporary, job, plan.aac_kbps, self.tools, self.cancel,
+                                lambda seconds: self.emit('progress', (job.relative, min(.95, base + (.95 - base) * seconds / job.info.duration))),
+                                plan.aac_surround, plan.aac_rate, gain)
+                    if not self.auto_anticlip or decoded_peak <= 1.0 or attempts >= 4:
+                        break
+                    # Lossy reconstruction can ring above the encoder input peak;
+                    # trim once more and re-encode until decoded output fits.
+                    trim = attenuation_gain(-decoded_peak, decoded_peak, 24)
+                    if trim >= 1:
+                        break
+                    gain *= trim
+                if self.auto_anticlip:
+                    attenuation = -20 * math.log10(gain) if gain < 1 else 0.
+                    severity = warning_level(attenuation, self.notice_db, self.red_db)
+                    audio = {'gain': gain, 'attenuation_db': attenuation, 'decoded_peak': decoded_peak,
+                             'encode_attempts': attempts}
+                    if peak is not None:
+                        audio['resampled_peak'] = peak
             else:
                 i = job.info
                 output_bits = target_bit_depth(i.bits, plan.target_rate, plan.cd_16bit)
@@ -1294,11 +1481,15 @@ class Optimizer:
                 note = f'{plan.profile()} · 完整解码通过 · {Path(destination).name}'
             else:
                 note = 'DSD → FLAC · 完整解码及参数验证通过' if job.kind in dsd.KINDS else '完整解码、参数及标签/封面验证通过' if job.kind == 'flac' else 'SHA256一致'
+            if is_aac and audio.get('attenuation_db', 0) > 0:
+                prefix = f'SoXR浮点峰值 {audio["resampled_peak"]:.8f} → ' if 'resampled_peak' in audio else ''
+                note += (f'；{prefix}统一衰减 {audio["attenuation_db"]:.4f} dB 防削波'
+                         f'（解码峰值 {audio["decoded_peak"]:.6f}）')
             if job.warning:
                 note += '；' + job.warning
             if validation_warning:
                 note += '；' + validation_warning
-            if audio:
+            if audio and not is_aac:
                 note += f'；{audio["source_bits"]} → {audio["output_bits"]} bit · {audio["dither"]}'
                 note += (f'；源峰值 {audio["source_peak"]:.8f} → SoXR浮点峰值 {audio["resampled_peak"]:.8f}'
                          f'；统一衰减 {audio["attenuation_db"]:.4f} dB；最终峰值 {audio["final_peak"]:.8f}；目标PCM逐位一致')
