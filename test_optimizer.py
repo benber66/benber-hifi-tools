@@ -292,8 +292,12 @@ def run(report: Path):
             self.assertEqual(result['anticlip_files'], 1)
             row = result['results'][0]
             self.assertGreater(row['audio']['resampled_peak'], 1)
+            self.assertIn('resampled_minimum', row['audio'])
+            self.assertIn('resampled_maximum', row['audio'])
             self.assertGreater(row['audio']['attenuation_db'], 0)
             self.assertLess(row['audio']['gain'], 1)
+            self.assertLessEqual(row['audio']['decoded_peak'], 1.0)
+            self.assertGreaterEqual(row['audio']['encode_attempts'], 1)
             self.assertIn('防削波', row['detail'])
             pcm_path = self.root / 'decoded.f32'
             run_cmd([tools.ffmpeg, '-v', 'error', '-i', str(self.output / '满刻度.m4a'),
@@ -306,6 +310,21 @@ def run(report: Path):
             result2 = Optimizer(tools, self.cancel, workers=1, auto_anticlip=False).run(plan2)
             self.assertEqual(result2['counts'], {'已转换': 1}, result2['failed_files'])
             self.assertEqual(result2['results'][0]['audio'], {})
+
+        def test_aac_two_pass_drift_is_rejected(self):
+            import flac_optimizer as mod
+            synthesize(self.source / 'drift.flac', rate=96000, bits=24, seconds=.2)
+            original = mod.measure_float
+            def bad_measurement(*a, **kw):
+                result = original(*a, **kw)
+                result['float_sha256'] = '0' * 64
+                return result
+            plan = scan(self.source, self.output, tools, self.cancel, aac_kbps=128)
+            with patch('flac_optimizer.measure_float', side_effect=bad_measurement):
+                result = Optimizer(tools, self.cancel, workers=1).run(plan)
+            self.assertEqual(result['counts'], {'失败': 1})
+            self.assertIn('两遍', result['results'][0]['detail'])
+            self.assertFalse(list(self.output.rglob('*.part')))
 
         def test_aac_surround_layout_routing_and_stereo_isolation(self):
             import numpy as np
