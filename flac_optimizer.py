@@ -38,6 +38,7 @@ AAC_RATES = (128, 192, 256, 320)
 AAC_SURROUND_RATES = (128, 256)
 AAC_TARGET_RATES = (44100, 48000)
 AAC_RATE_CONTROL = 'abr'
+AAC_NMR_SPEED = 0  # 0 = slowest/best; pinned explicitly so a future default change cannot lower quality.
 TARGET_RATES = (44100, 48000, 96000)
 DEFAULT_TARGET_RATE = 44100
 INDEX = '.flac-optimizer-index.json'
@@ -546,7 +547,8 @@ def _encode_aac(source, output, job, kbps, tools, cancel, progress, surround=Fal
     if filters:
         args += ['-af', ','.join(filters)]
     args += ['-ac', '5' if surround else '2', '-c:a', 'aac', '-profile:a', 'aac_low',
-             '-aac_coder', aac_coder(kbps), '-aac_rc', AAC_RATE_CONTROL, '-b:a', f'{kbps}k',
+             '-aac_coder', aac_coder(kbps), '-aac_rc', AAC_RATE_CONTROL,
+             '-aac_nmr_speed', str(AAC_NMR_SPEED), '-b:a', f'{kbps}k',
              '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', '-f', 'ipod', output]
     _run(args, cancel, timeout=7200, input_blocks=blocks, progress=progress)
     _aac_tags(source, output)
@@ -1471,6 +1473,7 @@ def summarize(plan, results, cancelled):
             'cd_16bit': plan.cd_16bit, 'aac_kbps': plan.aac_kbps, 'aac_surround': plan.aac_surround,
             'aac_rate': plan.aac_rate, 'aac_coder': aac_coder(plan.aac_kbps) if plan.aac_kbps else '',
             'aac_rc': AAC_RATE_CONTROL if plan.aac_kbps else '',
+            'aac_nmr_speed': AAC_NMR_SPEED if plan.aac_kbps else '',
             'profile': plan.profile(), 'dsd_multiplier': plan.dsd_multiplier, 'scanned_dsd': sum(j.kind in dsd.KINDS for j in plan.jobs), 'tool_version': plan.tool_version,
             'cancelled': cancelled, 'scanned_flac': sum(j.kind == 'flac' for j in plan.jobs),
             'scanned_source_bytes': sum(j.size for j in plan.jobs if j.info),

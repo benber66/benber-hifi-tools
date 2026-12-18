@@ -23,7 +23,7 @@ TARGET_LABELS = {'96 kHz · 保留位深': (96000, False), '48 kHz · 保留位�
                  '44.1 kHz · 保留位深': (44100, False), '44.1 kHz · 最高16bit': (44100, True)}
 DSD_LABELS = {f'DSD{m} · {m * .0441:g} MHz · DSF': m for m in (64, 128)}
 TV_AAC_LABELS = {f'电视盒子 AAC-LC · {kbps} kbps · {rate / 1000:g} kHz': (kbps, rate)
-                 for kbps, rate in ((128, 44100), (256, 44100), (320, 44100), (320, 48000))}
+                 for kbps in (128, 256, 320) for rate in (48000, 44100)}
 AUDIO_SUFFIXES = {'.flac', '.dsf', '.dff', '.ogg'}
 
 
@@ -189,9 +189,12 @@ class OptimizerPage(ttk.Frame):
         if saved_aac in (128, 192, 256, 320):
             # Legacy 192 kbps and surround settings still migrate to stereo 128.
             kbps = saved_aac if saved_aac in (256, 320) and s.get('optimizer_aac_surround') is False else 128
-            # Only 320 kbps offers 48 kHz; 128/256 kbps fall back to 44.1 kHz.
-            saved_aac_rate = s.get('optimizer_aac_rate', 48000)
-            rate = 48000 if kbps == 320 and saved_aac_rate == 48000 else 44100
+            saved_aac_rate = s.get('optimizer_aac_rate')
+            rate = saved_aac_rate if saved_aac_rate in (44100, 48000) else 48000
+            # 1.5.2 forced 128/256 kbps to 44.1 kHz, so those saved values were
+            # not an explicit choice; upgrade them to the 48 kHz default once.
+            if kbps in (128, 256) and s.get('optimizer_aac_rate_profile') != 'v2':
+                rate = 48000
             self.target.set(f'电视盒子 AAC-LC · {kbps} kbps · {rate / 1000:g} kHz')
         for label, m in DSD_LABELS.items():
             if s.get('optimizer_dsd_multiplier') == m:
@@ -402,6 +405,7 @@ class OptimizerPage(ttk.Frame):
                                  optimizer_cd_16bit=self._cd_16bit(),
                                  optimizer_aac_kbps=self._aac_kbps(),
                                  optimizer_aac_rate=self._aac_rate(),
+                                 optimizer_aac_rate_profile='v2',
                                  optimizer_dsd_multiplier=self._dsd_multiplier(),
                                  optimizer_aac_surround=False,
                                  optimizer_notice_db=self.notice_db.get(), optimizer_red_db=self.red_db.get())
