@@ -39,6 +39,8 @@ AAC_SURROUND_RATES = (128, 256)
 AAC_TARGET_RATES = (44100, 48000)
 AAC_RATE_CONTROL = 'abr'
 AAC_NMR_SPEED = 0  # 0 = slowest/best; pinned explicitly so a future default change cannot lower quality.
+AAC_HEADROOM_DB = 0.1  # Extra ceiling below 0 dBFS for lossy AAC reconstruction / decoder differences.
+AAC_PEAK_CEILING = 10 ** (-AAC_HEADROOM_DB / 20)
 TARGET_RATES = (44100, 48000, 96000)
 DEFAULT_TARGET_RATE = 44100
 INDEX = '.flac-optimizer-index.json'
@@ -1034,19 +1036,22 @@ def flac_options(compression):
             '-max_prediction_order', '12', '-max_partition_order', '8', '-lpc_coeff_precision', '15', '-threads', '1']
 
 
-def attenuation_gain(minimum, maximum, bits, headroom_lsb=0):
+def attenuation_gain(minimum, maximum, bits, headroom_lsb=0, ceiling=1.0):
     """Respect asymmetric signed PCM endpoints; only attenuate if needed.
 
     Quantization below is deterministic round-to-nearest, ties-to-even. We use
     representable endpoints (not the extra half-LSB rounding interval), reserving
-    headroom_lsb only when TPDF is added. One double-precision ULP towards zero
-    protects only a computed attenuation.
+    headroom_lsb only when TPDF is added. ceiling < 1 reserves extra headroom for
+    lossy codecs (AAC), while lossless FLAC keeps the exact integer endpoints.
+    One double-precision ULP towards zero protects only a computed attenuation.
     """
     if not all(math.isfinite(x) for x in (minimum, maximum)) or minimum > maximum:
         raise ValueError('重采样峰值包含NaN、无穷大或无效范围。')
+    if not (math.isfinite(ceiling) and 0 < ceiling <= 1):
+        raise ValueError('防削波目标上限无效。')
     scale = 1 << (bits - 1)
-    positive_limit = (scale - 1 - headroom_lsb) / scale
-    negative_limit = (-scale + headroom_lsb) / scale
+    positive_limit = ceiling * (scale - 1 - headroom_lsb) / scale
+    negative_limit = -ceiling * (scale - headroom_lsb) / scale
     gain = min(1., positive_limit / maximum if maximum > positive_limit else 1.,
                negative_limit / minimum if minimum < negative_limit else 1.)
     return float(np.nextafter(gain, 0.)) if gain < 1. else 1.
@@ -1329,29 +1334,33 @@ class Optimizer:
                     measurement = measure_float(src, job.info, self.tools, self.cancel,
                         lambda seconds: self.emit('progress', (job.relative, min(base, base * seconds / job.info.duration))),
                         plan.aac_rate, exact_rate=True)
-                    gain = attenuation_gain(measurement['minimum'], measurement['maximum'], 24)
+                    gain = attenuation_gain(measurement['minimum'], measurement['maximum'], 24,
+                                            ceiling=AAC_PEAK_CEILING)
                     attenuation = -20 * math.log10(gain) if gain < 1 else 0.
                     audio = {'resampled_peak': measurement['peak'],
                              'resampled_minimum': measurement['minimum'],
                              'resampled_maximum': measurement['maximum'],
-                             'gain': gain, 'attenuation_db': attenuation}
+                             'gain': gain, 'attenuation_db': attenuation,
+                             'peak_ceiling': AAC_PEAK_CEILING}
                 attempts = 0
                 while True:
                     attempts += 1
                     decoded_peak = _encode_aac(src, temporary, job, plan.aac_kbps, self.tools, self.cancel,
                                 lambda seconds: self.emit('progress', (job.relative, min(.95, base + (.95 - base) * seconds / job.info.duration))),
                                 plan.aac_surround, plan.aac_rate, gain, measurement)
-                    if not self.auto_anticlip or decoded_peak <= 1.0 or attempts >= 4:
+                    if not self.auto_anticlip or decoded_peak <= AAC_PEAK_CEILING or attempts >= 4:
                         break
                     # Lossy AAC reconstruction can ring above the encoder input;
                     # trim once more and re-encode until decoded output fits.
-                    trim = attenuation_gain(-decoded_peak, decoded_peak, 24)
+                    trim = attenuation_gain(-decoded_peak, decoded_peak, 24, ceiling=AAC_PEAK_CEILING)
                     if trim >= 1:
                         break
                     gain *= trim
                 if self.auto_anticlip:
                     attenuation = -20 * math.log10(gain) if gain < 1 else 0.
                     severity = warning_level(attenuation, self.notice_db, self.red_db)
+                    if decoded_peak > 1.0:
+                        severity = 'red'  # Iteration exhausted with decoded output still above 0 dBFS.
                     audio.update(gain=gain, attenuation_db=attenuation, decoded_peak=decoded_peak,
                                  encode_attempts=attempts)
             else:
