@@ -4,33 +4,32 @@ Windows 桌面音频批量转换工具，提供中文界面、多个输入文件
 
 Windows desktop batch converter for FLAC, AAC-LC and DSD. Free to download, build and run. Contributions are welcome via Issues and Pull Requests. See [usage terms](COPYRIGHT.md).
 
-> **版本说明**：本页功能描述对应**当前源码**（见 `VERSION`，当前为 **1.5.11**）。下方“直接下载”的预编译包是固定的 **1.1.0** 快照，功能以该版本为准，不包含后续源码新增的内容。
+> **版本说明**：当前源码版本为 **1.5.11**（见 `VERSION`），下方“直接下载”的免安装预编译包同为 **1.5.11**，与本页功能描述一致。
 
 ## 直接下载（推荐）
 
-为方便直接体验，这里专门提供 **1.1.0 版** 的免安装预编译包：到
-[v1.1.0 Release](https://github.com/benber66/benber-hifi-tools/releases/tag/v1.1.0) 下载
-`Benber-HiFi-Tools-1.1.0-win-x64.zip`，解压后双击 `Benber HiFi Tools.exe` 即可使用。
+为方便直接体验，这里提供 **1.5.11 版** 的免安装预编译包：到
+[v1.5.11 Release](https://github.com/benber66/benber-hifi-tools/releases/tag/v1.5.11) 下载
+`Benber-HiFi-Tools-1.5.11-win-x64.zip`，解压后双击 `Benber HiFi Tools.exe` 即可使用。
 无需安装 Python、FFmpeg 或执行编译。
 
 - 适用于 Windows 11 x64（需系统自带的 .NET Framework 4.x）。
 - 请解压**整个文件夹**后运行，不要单独拷出 exe；设置与报告保存在运行目录。
-- 压缩包内附 `使用说明.txt`、`第三方组件声明.md` 与 FFmpeg 的 GPLv3 许可证全文。
+- 压缩包内附 `使用说明.txt`、`第三方组件声明.md`、`COPYRIGHT.md`、`CHANGELOG.md` 与 FFmpeg 的 GPLv3 许可证全文。
 - 若浏览器提示下载的是 zip，正常解压即可；如杀毒软件误报，可核对压缩包内的文件与本项目源码。
+- 旧版本（如 1.1.0）仍可在 [Releases](https://github.com/benber66/benber-hifi-tools/releases) 页面找到。
 
-这个预编译包只对应 1.1.0 这一个版本，是为方便体验一次性提供的，不保证随源码更新。
-包内 AAC-LC 档位只有 **128 / 256 kbps**；当前源码新增的 **320 kbps** 等后续功能**不在**这个下载包里。
-需要更新的版本，或想自己构建与改进，请按下方[免费构建和使用](#免费构建和使用)从源码编译。
+想自己构建与改进，请按下方[免费构建和使用](#免费构建和使用)从源码编译。
 
 ## 选哪个档位
 
-下表描述**当前源码**的档位（见 `VERSION`）。1.1.0 预编译包只包含该版本已有的档位，尤其是 AAC 只有 128 / 256 kbps。
+下表描述**当前源码**的档位（见 `VERSION`），与 1.5.11 预编译包一致。
 
 | 使用场景 | 输出 | 处理方式 |
 | --- | --- | --- |
 | 保留原有位深，限制采样率 | FLAC，96 / 48 / 44.1 kHz | FLAC 不超过上限时直接复制，高于上限时用 SoXR 重采样。DSD 转为 24 bit PCM |
 | 播放设备要求最高 16 bit | FLAC，最高 44.1 kHz / 16 bit | 按需降低采样率和位深，降低位深时使用 TPDF 抖动 |
-| 电视盒子或移动设备 | M4A，AAC-LC 128 / 256 / 320 kbps（固定 48 kHz）（当前源码；1.1.0 包仅 128 / 256 kbps、44.1 kHz） | 双声道有损压缩。全档使用 FFmpeg 9.1 的 NMR 编码器（`-aac_nmr_speed 0`）+ ABR 码率控制；与 FLAC 共用同一套自动防削波（实测峰值、统一线性衰减、提醒/红色阈值、红色警告表），AAC 另留 0.1 dB 安全余量并对解码重建过冲做迭代修正。有损 Ogg 源若目标码率高于源有效码率（转码只会撑大体积），扫描阶段即改为逐字节复制源文件并保留原格式后缀 |
+| 电视盒子或移动设备 | M4A，AAC-LC 128 / 256 / 320 kbps（固定 48 kHz） | 双声道有损压缩。全档使用 FFmpeg 9.1 的 NMR 编码器（`-aac_nmr_speed 0`）+ ABR 码率控制；与 FLAC 共用同一套自动防削波（实测峰值、统一线性衰减、提醒/红色阈值、红色警告表），AAC 另留 0.1 dB 安全余量并对解码重建过冲做迭代修正。有损 Ogg 源若目标码率高于源有效码率（转码只会撑大体积），扫描阶段即改为逐字节复制源文件并保留原格式后缀 |
 | 支持 DSF 的播放器 | DSF，DSD64 / DSD128 | 同档 DSF 直接复制，同档未压缩 DFF 重封装，降档转换；低档源遇更高档输出标记为冲突，不做升档 |
 
 支持 FLAC 和双声道未压缩 DSD 音源（DSF / DFF，DSD64、128、256）。Ogg Vorbis / Opus 可用于 AAC 和 DSD 输出。DSD128 双声道每分钟约 85 MB，转换不会恢复源文件已丢失的信息。建议先试转一首，在目标设备上确认兼容性和音量。
