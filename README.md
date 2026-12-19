@@ -4,7 +4,7 @@ Windows 桌面音频批量转换工具，提供中文界面、多个输入文件
 
 Windows desktop batch converter for FLAC, AAC-LC and DSD. Free to download, build and run. Contributions are welcome via Issues and Pull Requests. See [usage terms](COPYRIGHT.md).
 
-> **版本说明**：本页功能描述对应**当前源码**（见 `VERSION`，当前为 **1.5.10**）。下方“直接下载”的预编译包是固定的 **1.1.0** 快照，功能以该版本为准，不包含后续源码新增的内容。
+> **版本说明**：本页功能描述对应**当前源码**（见 `VERSION`，当前为 **1.5.11**）。下方“直接下载”的预编译包是固定的 **1.1.0** 快照，功能以该版本为准，不包含后续源码新增的内容。
 
 ## 直接下载（推荐）
 
@@ -30,7 +30,7 @@ Windows desktop batch converter for FLAC, AAC-LC and DSD. Free to download, buil
 | --- | --- | --- |
 | 保留原有位深，限制采样率 | FLAC，96 / 48 / 44.1 kHz | FLAC 不超过上限时直接复制，高于上限时用 SoXR 重采样。DSD 转为 24 bit PCM |
 | 播放设备要求最高 16 bit | FLAC，最高 44.1 kHz / 16 bit | 按需降低采样率和位深，降低位深时使用 TPDF 抖动 |
-| 电视盒子或移动设备 | M4A，AAC-LC 128 / 256 / 320 kbps（固定 48 kHz）（当前源码；1.1.0 包仅 128 / 256 kbps、44.1 kHz） | 双声道有损压缩。全档使用 FFmpeg 9.1 的 NMR 编码器（`-aac_nmr_speed 0`）+ ABR 码率控制；与 FLAC 共用同一套自动防削波（实测峰值、统一线性衰减、提醒/红色阈值、红色警告表），AAC 另留 0.1 dB 安全余量并对解码重建过冲做迭代修正 |
+| 电视盒子或移动设备 | M4A，AAC-LC 128 / 256 / 320 kbps（固定 48 kHz）（当前源码；1.1.0 包仅 128 / 256 kbps、44.1 kHz） | 双声道有损压缩。全档使用 FFmpeg 9.1 的 NMR 编码器（`-aac_nmr_speed 0`）+ ABR 码率控制；与 FLAC 共用同一套自动防削波（实测峰值、统一线性衰减、提醒/红色阈值、红色警告表），AAC 另留 0.1 dB 安全余量并对解码重建过冲做迭代修正。有损 Ogg 源若目标码率高于源有效码率（转码只会撑大体积），扫描阶段即改为逐字节复制源文件并保留原格式后缀 |
 | 支持 DSF 的播放器 | DSF，DSD64 / DSD128 | 同档 DSF 直接复制，同档未压缩 DFF 重封装，降档转换；低档源遇更高档输出标记为冲突，不做升档 |
 
 支持 FLAC 和双声道未压缩 DSD 音源（DSF / DFF，DSD64、128、256）。Ogg Vorbis / Opus 可用于 AAC 和 DSD 输出。DSD128 双声道每分钟约 85 MB，转换不会恢复源文件已丢失的信息。建议先试转一首，在目标设备上确认兼容性和音量。

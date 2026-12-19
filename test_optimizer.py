@@ -203,9 +203,10 @@ def run(report: Path):
             from flac_optimizer import _probe_stream
             flac = synthesize(self.source / '中文.flac', rate=192000, bits=24, seconds=3, tags=True)
             mono = synthesize(self.root / 'mono.flac', rate=32000, bits=16, seconds=3, channels=1)
-            ogg = self.source / 'mono.ogg'
-            _run([tools.ffmpeg, '-v', 'error', '-i', mono, '-c:a', 'libvorbis', ogg], self.cancel)
-            hashes = {p: sha256(p, self.cancel) for p in (flac, ogg)}
+            # Two lossless sources exercise AAC encoding itself; low-bitrate Ogg
+            # grow-protection (verbatim copy) is covered by the dedicated test.
+            flac2 = synthesize(self.source / 'mono.flac', rate=48000, bits=24, seconds=3, channels=1)
+            hashes = {p: sha256(p, self.cancel) for p in (flac, flac2)}
             bitrates = {}
             for kbps in (128, 192, 256, 320):
                 target = self.output.with_name(f'aac-{kbps}')
@@ -232,7 +233,46 @@ def run(report: Path):
             self.assertEqual({p: sha256(p, self.cancel) for p in hashes}, hashes)
             synthesize(self.source / 'mono.flac', rate=44100, seconds=.1)
             self.assertEqual(scan(self.source, self.output, tools, self.cancel, aac_kbps=128).summary(),
-                             {'转换': 1, '冲突': 2})
+                             {'转换': 2})
+
+        def test_would_grow_low_bitrate_aac_becomes_copy(self):
+            from flac_optimizer import would_grow, Job, AudioInfo
+            def job_with(kbps, kind='ogg'):
+                dur = 240
+                size = int(kbps * 1000 * dur / 8)
+                return Job('x.ogg', kind, size, info=AudioInfo(48000, 16, 2, 'stereo', dur, 0))
+            # Low-bitrate lossy source sent to a higher AAC tier would inflate.
+            low = job_with(64)
+            self.assertTrue(would_grow(low, 128, 0, 48000, False))
+            self.assertTrue(would_grow(low, 320, 0, 48000, False))
+            # DSD output is exempt regardless of source bitrate.
+            self.assertFalse(would_grow(low, 0, 64, 48000, False))
+            # Lossless/high-bitrate source: AAC re-encode shrinks, so convert.
+            high = job_with(1200, 'flac')
+            high.relative = 'x.flac'
+            self.assertFalse(would_grow(high, 320, 0, 48000, False))
+            # Missing duration/size never claims growth.
+            self.assertFalse(would_grow(Job('x', 'ogg', 0, info=AudioInfo(48000,16,2,'stereo',0,0)), 320, 0, 48000, False))
+
+        def test_low_bitrate_ogg_to_aac_copies_source_verbatim(self):
+            from flac_optimizer import _probe_stream
+            # A tiny low-bitrate Ogg: re-encoding to 320k AAC would grow it.
+            mono = synthesize(self.root / 'tiny.flac', rate=32000, bits=16, seconds=4, channels=1)
+            ogg = self.source / 'tiny.ogg'
+            _run([tools.ffmpeg, '-v', 'error', '-i', mono, '-c:a', 'libvorbis', '-q:a', '0', ogg], self.cancel)
+            src_hash = sha256(ogg, self.cancel)
+            plan = scan(self.source, self.output, tools, self.cancel, aac_kbps=320)
+            self.assertEqual(plan.summary(), {'复制': 1})
+            job = plan.jobs[0]
+            self.assertTrue(job.grow_copy)
+            self.assertEqual(Path(job.destination).suffix, '.ogg')
+            result = Optimizer(tools, self.cancel, workers=2).run(plan)
+            self.assertEqual(result['counts'], {'已复制': 1}, result)
+            out = self.output / 'tiny.ogg'
+            self.assertTrue(out.exists())
+            self.assertEqual(sha256(out, self.cancel), src_hash)
+            # Re-scan must skip the verbatim copy without trying AAC validation.
+            self.assertEqual(scan(self.source, self.output, tools, self.cancel, aac_kbps=320).summary(), {'跳过': 1})
 
         def test_aac_rate_options_and_coder_selection(self):
             import flac_optimizer as mod

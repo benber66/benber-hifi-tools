@@ -88,6 +88,26 @@ def needs_tpdf(info, target_rate, cd_16bit=True):
     return target_rate == 44100 and cd_16bit and target_bit_depth(info.bits, target_rate, cd_16bit) == 16 and needs_conversion(info, target_rate, cd_16bit)
 
 
+def would_grow(job, aac_kbps, dsd_multiplier, target_rate, cd_16bit):
+    """Predict whether a conversion would inflate a lossy source.
+
+    Judged from encoding/codec nature, not by trial-encoding:
+      * DSD output is exempt -- up-converting a non-DSD source is a deliberate
+        format change the user accepts even though the file grows.
+      * FLAC/DSD are lossless; re-encoding to AAC at any offered tier stays
+        below their PCM payload, so they never grow. FLAC output only lowers
+        sample rate / bit depth, likewise never growing.
+      * Only a lossy Ogg source can be inflated: re-encoding it at an AAC tier
+        above its own bitrate just burns space without adding information.
+    """
+    if dsd_multiplier or not aac_kbps or job.kind != 'ogg':
+        return False
+    if not job.info or not job.size or not job.info.duration:
+        return False
+    source_kbps = job.size * 8 / job.info.duration / 1000
+    return aac_kbps > source_kbps * 1.05
+
+
 def canonical(path: Path) -> Path:
     # GetFinalPathNameByHandle can retain the extended prefix when a missing
     # descendant's parent is concurrently created. Normalize both spellings.
@@ -378,6 +398,7 @@ class Job:
     warning_level: str = ''
     source_root: str = ''
     destination: str = ''
+    grow_copy: bool = False
 
 
 @dataclass
@@ -909,12 +930,25 @@ def scan(source: Path | tuple | list, output: Path, tools: Toolchain, cancel, em
                 action = '复制' if job.kind == 'dsf' and job.info.rate == target_dsd_rate else '转换'
             elif job.kind in dsd.KINDS:
                 action = '转换'
+            grow_copy = False
+            if action == '转换' and would_grow(job, aac_kbps, dsd_multiplier, target_rate, cd_16bit):
+                # A non-DSD conversion that would grow the file is not worth it.
+                # Copy the source verbatim instead, keeping its original format.
+                action = '复制'
+                grow_copy = True
+                job.grow_copy = True
+                destination = str(Path(destination).with_suffix(Path(job.relative).suffix))
+                job.destination = destination
+                target = _safe_target(output, destination)
             if target.exists():
                 entry = index.get(destination, {})
                 if (entry.get('source_sha256') == job.source_hash and entry.get('policy') == plan.policy(job)
                         and entry.get('target_rate') == target_rate and entry.get('cd_16bit') == cd_16bit
                         and entry.get('output_sha256') == sha256(target, cancel)):
-                    if is_aac:
+                    if job.grow_copy:
+                        # Verbatim source copy: SHA256 above already proves integrity.
+                        pass
+                    elif is_aac:
                         _validate_aac(target, job.info, tools, cancel, aac_surround, aac_rate)
                     elif dsd_multiplier and job.info:
                         _validate_dsd(target, job.info, dsd_multiplier, tools, cancel)
@@ -923,13 +957,17 @@ def scan(source: Path | tuple | list, output: Path, tools: Toolchain, cancel, em
                     job.audio = entry.get('audio', {})
                     job.warning_level = entry.get('warning_level', '')
                     job.action = '跳过'
-                    job.detail = '来源、策略及输出SHA256匹配；音频验证通过。' if is_flac else '来源及输出SHA256匹配。'
+                    job.detail = ('体积保护复制，源与目标SHA256一致。' if job.grow_copy else
+                                  '来源、策略及输出SHA256匹配；音频验证通过。' if is_flac else
+                                  '来源及输出SHA256匹配。')
                 else:
                     job.action = '冲突'
                     job.detail = '目标已存在但来源、策略、目标采样率或成品不匹配；不会覆盖，请另选输出目录。'
             else:
                 job.action = action
-                if job.info and dsd_multiplier:
+                if grow_copy:
+                    job.detail = f'预计转码后体积变大，改为逐字节复制源文件 · {Path(destination).name}'
+                elif job.info and dsd_multiplier:
                     method = '无损换封装' if job.kind == 'dff' and job.info.rate == 44100 * dsd_multiplier else action
                     job.detail = f'{plan.profile()} · {method} → {Path(destination).name}'
                 elif is_aac:
@@ -1478,7 +1516,9 @@ class Optimizer:
                 temporary.unlink()
             temporary = None
             size = target.stat().st_size
-            if job.info and (plan.dsd_multiplier or is_aac):
+            if job.grow_copy:
+                note = f'转码后体积预计变大，已逐字节复制源文件 · {Path(destination).name}'
+            elif job.info and (plan.dsd_multiplier or is_aac):
                 note = f'{plan.profile()} · 完整解码通过 · {Path(destination).name}'
             else:
                 note = 'DSD → FLAC · 完整解码及参数验证通过' if job.kind in dsd.KINDS else '完整解码、参数及标签/封面验证通过' if job.kind == 'flac' else 'SHA256一致'
