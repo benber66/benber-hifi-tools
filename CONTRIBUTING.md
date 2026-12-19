@@ -17,14 +17,10 @@
 3. 向本仓库的 `main` 发起 [Pull Request](https://github.com/benber66/benber-hifi-tools/pulls)。有相关 Issue 就附上链接。请确认你有权提交，并接受许可文件中的贡献条款。
 4. 我（@benber66）会审核变更，必要时和你讨论修改，再决定是否合并。**请勿直接向主干推送代码或自行合并。** Issue 用于讨论和跟踪，实际代码改动通过 PR 审核。
 
-## 发布归档路径（维护者）
+## 构建产物不保留本地副本（维护者）
 
-预编译包与发布产物**不要放在系统临时目录**（如 `%TEMP%`），那里会被系统或清理工具随时清掉。统一归档到项目下的 `release\v<版本号>\`，例如 `release\v1.5.11\`：
+项目**不在本地长期保留预编译包与发布目录**：构建/打包只用于上传 GitHub Release，上传并核验后即可删除本地产物，避免堆积历史版本。需要分发包时从 [Releases](https://github.com/benber66/benber-hifi-tools/releases) 下载即可。
 
-- `Benber HiFi Tools\`：完整免安装目录（exe、`_internal`、真实的 `ffmpeg` 目录、使用说明与许可文件）；
-- `Benber-HiFi-Tools-<版本>-win-x64.zip`：上传 GitHub Release 的压缩包；
-- `release_id.txt`：本次 Release 的 ID，便于后续查询或更新说明。
-
-`release/` 已在 `.gitignore` 忽略，不进版本库；发布包只通过 GitHub Release 分发。发布流程：先更新 `VERSION` → 构建并跑测试 → 打包 zip → 创建/更新 Release 并上传 zip → 把产物归档到 `release\v<版本>\`。
+发布流程：先更新 `VERSION` → 构建并跑测试 → 打包 zip → 创建/更新 Release 并上传 zip → 核验远端资产可用 → 删除本地构建产物。注意 `.local\v<版本号>\` 是本机运行目录（快捷方式指向它），与发布产物无关，不要清理。
 
 你可以只用工具，也可以只提建议。谢谢你愿意把自己的使用经验带回来。

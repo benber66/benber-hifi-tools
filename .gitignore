@@ -22,7 +22,6 @@ __pycache__/
 ffmpeg/
 build/
 dist/
-release/
 reports/
 .vscode/
 .idea/
