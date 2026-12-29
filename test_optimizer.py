@@ -1597,8 +1597,121 @@ def run(report: Path):
                 self.assertLess(max(b-a for a,b in zip(ticks,ticks[1:])),1.)
             finally:app.destroy()
 
+    class JoinTests(unittest.TestCase):
+        def setUp(self):
+            self.temp = tempfile.TemporaryDirectory(prefix='join-tests-')
+            self.root = Path(self.temp.name).resolve()
+            self.source = self.root / '源 乐章'
+            self.output = self.root / '输出 单文件'
+            self.source.mkdir()
+            self.output.mkdir()
+            self.cancel = threading.Event()
+
+        def tearDown(self):
+            self.temp.cleanup()
+
+        def _movements(self, names=('01.flac', '02.flac'), rate=96000, bits=24):
+            paths = []
+            for name in names:
+                path = self.source / name
+                synthesize(path, rate=rate, bits=bits, seconds=.12, tags=True)
+                f = FLAC(path)
+                f['work'] = ['测试交响曲']
+                f['movement'] = ['I. Allegro']
+                f['isrc'] = ['TEST01']
+                f.save()
+                paths.append(path)
+            return paths
+
+        def test_join_bit_exact_metadata_and_readonly_sources(self):
+            from flac_join import JoinGroup, plan_join, run_join, _pcm_digest, join_tags
+            files = self._movements()
+            before = {p: sha256(p, self.cancel) for p in files}
+            plan = plan_join([JoinGroup('完整交响曲', tuple(files))], self.output, tools, self.cancel)
+            self.assertEqual(plan.summary(), {'拼接': 1})
+            self.assertEqual(plan.groups[0].samples, 2 * int(.12 * 96000))
+            summary = run_join(plan, self.cancel)
+            self.assertEqual(summary['counts'], {'已拼接': 1})
+            dest = self.output / '完整交响曲.flac'
+            self.assertTrue(dest.is_file())
+            src_digest, src_bytes = _pcm_digest(files, tools, self.cancel, 24)
+            out_digest, out_bytes = _pcm_digest([dest], tools, self.cancel, 24)
+            self.assertEqual(out_digest, src_digest)
+            self.assertEqual(out_bytes, src_bytes)
+            f = FLAC(dest)
+            self.assertEqual(f.info.total_samples, plan.groups[0].samples)
+            self.assertEqual(f['title'], ['完整交响曲'])
+            self.assertEqual(f['tracknumber'], ['1'])
+            self.assertEqual(f.get('artist'), ['测试歌手甲', '测试歌手乙'])
+            self.assertNotIn('movement', {k.lower() for k in dict(f.tags)})
+            self.assertNotIn('isrc', {k.lower() for k in dict(f.tags)})
+            self.assertEqual(len(f.pictures), 1)
+            self.assertEqual({p: sha256(p, self.cancel) for p in files}, before)
+            self.assertFalse(list(self.output.glob('.join-*')))
+
+        def test_join_conflicts_and_no_overwrite(self):
+            from flac_join import JoinGroup, plan_join, run_join
+            a, b = self._movements()
+            c = self.source / '03.flac'
+            synthesize(c, rate=48000, bits=16, seconds=.12)
+            dest = self.output / '目标.flac'
+            dest.write_bytes(b'keep')
+            groups = [JoinGroup('目标', (a, b)), JoinGroup('参数不一致', (a, c)),
+                      JoinGroup('单文件', (a,)), JoinGroup('目标', (b, a))]
+            plan = plan_join(groups, self.output, tools, self.cancel)
+            self.assertEqual(plan.summary(), {'冲突': 4})
+            summary = run_join(plan, self.cancel)
+            self.assertEqual(summary['counts'], {'冲突': 4})
+            self.assertEqual(dest.read_bytes(), b'keep')
+            with self.assertRaises(ValueError):
+                plan_join([JoinGroup('输出在源内', (a, b))], self.source, tools, self.cancel)
+
+        def test_join_cancel_leaves_no_partial_output(self):
+            from flac_join import JoinGroup, plan_join, run_join, Cancelled
+            files = self._movements()
+            plan = plan_join([JoinGroup('取消测试', tuple(files))], self.output, tools, self.cancel)
+            self.cancel.set()
+            with self.assertRaises(Cancelled):
+                run_join(plan, self.cancel)
+            self.assertEqual(list(self.output.iterdir()), [])
+
+        def test_join_gui_tab(self):
+            import hifi_app as gui
+            from flac_join import JoinGroup
+            files = self._movements()
+            app = gui.Application()
+            app.withdraw()
+            try:
+                self.assertEqual([app.notebook.tab(i, 'text') for i in range(app.notebook.index('end'))],
+                                 ['优化转换', '无损拼接'])
+                page = app.joiner
+                page.output.set(str(self.output))
+                page.tool_dir.set(str(Path(tools.ffmpeg).parent))
+                page.groups = [JoinGroup('界面拼接', tuple(files))]
+                page._render_groups()
+                with patch.object(app, '_persist'):
+                    page.preview()
+                    end = time.monotonic() + 30
+                    while page.busy and time.monotonic() < end:
+                        app.update(); time.sleep(.01)
+                    self.assertIsNotNone(page.plan, page.status.get())
+                    self.assertEqual(page.plan.summary(), {'拼接': 1})
+                    page.start()
+                    end = time.monotonic() + 30
+                    while page.busy and time.monotonic() < end:
+                        app.update(); time.sleep(.01)
+                self.assertFalse(page.busy, page.status.get())
+                self.assertEqual(page.summary['counts'], {'已拼接': 1})
+                self.assertTrue((self.output / '界面拼接.flac').is_file())
+                self.assertEqual(app.settings['join_groups'][0]['name'], '界面拼接')
+                self.assertEqual(len(app.settings['join_groups'][0]['files']), 2)
+            finally:
+                app.destroy()
+
     report.parent.mkdir(parents=True,exist_ok=True)
-    result=unittest.TextTestRunner(stream=stream,verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(Tests))
+    suite = unittest.TestSuite([unittest.defaultTestLoader.loadTestsFromTestCase(Tests),
+                                unittest.defaultTestLoader.loadTestsFromTestCase(JoinTests)])
+    result=unittest.TextTestRunner(stream=stream,verbosity=2).run(suite)
     save_settings(report,{'passed':result.wasSuccessful(),'tests_run':result.testsRun,'tool_version':tools.version,'details':stream.getvalue()})
     if sys.stdout:print(stream.getvalue())
     return 0 if result.wasSuccessful() else 1

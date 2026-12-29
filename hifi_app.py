@@ -6,6 +6,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from optimizer_gui import OptimizerPage
+from join_gui import JoinPage
 from preferences import load_settings, save_settings
 from ui_support import log_ui_error
 
@@ -33,16 +34,25 @@ class Application(tk.Tk):
         style.configure('TButton', font=('Microsoft YaHei UI', 10), padding=(10, 5))
         style.configure('Treeview', font=('Microsoft YaHei UI', 10), rowheight=29)
         style.configure('Treeview.Heading', font=('Microsoft YaHei UI', 10, 'bold'))
-        self.optimizer = OptimizerPage(self, self)
-        self.optimizer.pack(fill='both', expand=True)
+        self.notebook = ttk.Notebook(self)
+        self.notebook.pack(fill='both', expand=True)
+        self.optimizer = OptimizerPage(self.notebook, self)
+        self.joiner = JoinPage(self.notebook, self)
+        self.notebook.add(self.optimizer, text='优化转换')
+        self.notebook.add(self.joiner, text='无损拼接')
         self.protocol('WM_DELETE_WINDOW', self.close)
+
+    @property
+    def busy(self):
+        return self.optimizer.busy or self.joiner.busy
 
     def _persist(self):
         save_settings(self.app_dir / 'settings.json', self.settings)
 
     def report_callback_exception(self, exc_type, value, tb):
         log_ui_error(self.app_dir, (exc_type, value, tb))
-        self.optimizer.status.set('界面错误已记录到 reports/gui-errors.log。')
+        page = self.joiner if self.notebook.index('current') == 1 else self.optimizer
+        page.status.set('界面错误已记录到 reports/gui-errors.log。')
 
     def destroy(self):
         # Tk timers may outlive a withdrawn window in a multi-window test run.
@@ -52,17 +62,19 @@ class Application(tk.Tk):
         super().destroy()
 
     def close(self):
-        if self.optimizer.busy:
+        if self.busy:
             if not messagebox.askyesno('任务进行中', '停止当前任务并退出？已完成的文件会保留。', parent=self):
                 return
-            self.optimizer.stop()
+            for page in (self.optimizer, self.joiner):
+                if page.busy:
+                    page.stop()
             self.withdraw()
             self.wait_for_stop()
         else:
             self.destroy()
 
     def wait_for_stop(self):
-        if self.optimizer.busy:
+        if self.busy:
             self.after(100, self.wait_for_stop)
         else:
             self.destroy()
